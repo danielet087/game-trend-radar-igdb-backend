@@ -20,7 +20,10 @@ from .official_descriptions import candidates, japanese, title_matches
 
 PUBLIC_FIELDS = ("short_description", "short_description_en", "short_description_language",
                  "short_description_source", "description_source_url")
-PRIVATE_FIELDS = ("description_official", "description_lookup")
+# Set on a master row whose PS5 shop link came from its description's store
+# item, so the link can follow a later change of description.
+LINK_FROM_DESCRIPTION = "playstation_url_from_description"
+PRIVATE_FIELDS = ("description_official", "description_lookup", LINK_FROM_DESCRIPTION)
 # Raise when the text rules change: pages read under older rules that gave no
 # usable Chinese description are read once more (2: a few kana, quoted Japanese
 # titles and voice credits no longer make Chinese copy Japanese).
@@ -223,14 +226,28 @@ def store_link(row):
 
 
 def apply_store_link(*rows):
-    """Give each row the PS5 shop link of the first row's matched store item."""
+    """Give each row the PS5 shop link of the first row's matched store item,
+    and mark the first (master) row as holding a link from its description."""
     link = store_link(rows[0])
     if not link:
         return False
     for row in rows:
         row["playstation_url"] = link
         row["platform_urls"] = {**(row.get("platform_urls") or {}), "PS5": link}
+    rows[0][LINK_FROM_DESCRIPTION] = True
     return True
+
+
+def follow_store_link(row, public):
+    """A link taken from the description goes when a refreshed description
+    no longer leads to it; the new description may give its own. The
+    publisher's rebuild from the refreshed row then finds the same link."""
+    if row.get(LINK_FROM_DESCRIPTION) and store_link({**row, "playstation_url": None}) != row.get("playstation_url"):
+        for each in (row, public):
+            each["playstation_url"] = None
+            each["platform_urls"] = {code: url for code, url in (each.get("platform_urls") or {}).items() if code != "PS5"}
+        del row[LINK_FROM_DESCRIPTION]
+    return apply_store_link(row, public)
 
 
 def _copy_to_public(row, public):
@@ -293,8 +310,8 @@ def enrich_documents(master, catalog, *, official_client=None,
         row.update(describe(game, previous=row, official_candidates=sources))
         if row.get("description_official"):
             stats["official_chinese_count"] += 1
-            if apply_store_link(row, public):
-                stats["store_link_count"] += 1
+        if follow_store_link(row, public):
+            stats["store_link_count"] += 1
         _copy_to_public(row, public)
     stats["english_fallback_count"] = sum(row.get("short_description_language") == "en" for row in catalog["games"])
     stats["missing_count"] = sum(not row.get("short_description") for row in catalog["games"])

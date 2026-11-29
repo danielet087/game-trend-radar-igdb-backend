@@ -350,6 +350,59 @@ def test_a_store_link_of_its_own_is_kept_and_other_providers_give_none():
     assert apply_store_link(other) is False
 
 
+def test_a_ps5_link_from_the_description_follows_a_change_of_description(tmp_path, monkeypatch):
+    # Witchbrook on 2026-11-29: an NS/PS5 game's description moved from its
+    # Taiwan PlayStation Store item to a Hong Kong eShop page, and the PS5 link
+    # taken from that store item stayed behind, failing the publisher's rebuild.
+    import json
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    import scripts.publish as publisher
+    eshop = "https://ec.nintendo.com/HK/zh/titles/70010000000001"
+    raw = ps5_game(platforms=[{"id": 130}, {"id": 167}], release_dates=[
+        {"id": 2, "platform": {"id": 167}, "category": 0, "y": 2026, "m": 12, "d": 3, "region": 8},
+        {"id": 3, "platform": {"id": 130}, "category": 0, "y": 2026, "m": 12, "d": 3, "region": 8}])
+    registry = {"igdb:12345": {"igdb_id": 12345, "name_en": raw["name"], "platforms": {"NS": {
+        "region": "hong_kong", "supported_languages": ["en"], "complete": True,
+        "source": "Nintendo HK", "source_url": eshop, "checked_at": CHECKED,
+        "evidence_type": "official_product_languages", "product_id": "70010000000001",
+        "official_title": raw["name"]}}}}
+    path = tmp_path / "languages.json"
+    path.write_text(json.dumps({"schema_version": 1, "games": registry}), encoding="utf-8")
+    monkeypatch.setattr(publisher, "NINTENDO_LANGUAGE_REGISTRY", path)
+
+    class Official:
+        request_count = 0
+
+        def __init__(self, provider):
+            self.provider = provider
+
+        def lookup(self, raw, sources):
+            self.request_count += 1
+            return {"text": STORE_TEXT, "source_url": STORE_URL if self.provider == "PlayStation" else eshop,
+                    "provider": self.provider, "official_title": raw["name"]}
+
+    def collect(checked_at, previous, provider):
+        stamp = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
+        master, public, status = build_documents(
+            [raw], start=stamp.astimezone(ZoneInfo("Asia/Taipei")).date(), checked_at=checked_at,
+            previous=previous, language_registry=registry, source={"platform_ids_verified": [130, 167, 508]})
+        enrich_documents(master, public, official_client=Official(provider), language_registry=registry)
+        validate_bundle(dict(zip(FILES, (master, public, status))), now=stamp + timedelta(minutes=10))
+        return master, public["games"][0]
+
+    first, row = collect(CHECKED, None, "PlayStation")
+    assert (row["playstation_url"], row["platform_urls"]) == (STORE_URL, {"PS5": STORE_URL})
+    assert "playstation_url_from_description" not in row
+    second, row = collect("2026-10-11T16:05:00Z", first, "Nintendo")
+    assert row["description_source_url"] == eshop
+    assert (row["playstation_url"], row["platform_urls"]) == (None, {})
+    assert "playstation_url_from_description" not in second["games"]["igdb:12345"]
+    # A later PlayStation description gives the link back.
+    _, row = collect("2026-10-19T16:05:00Z", second, "PlayStation")
+    assert (row["playstation_url"], row["platform_urls"]) == (STORE_URL, {"PS5": STORE_URL})
+
+
 def test_a_game_with_its_own_chinese_name_keeps_it():
     raw = ps5_game(game_localizations=[{"name": "家族冒險", "region": {"identifier": "zh-TW"}}])
     master, public, _ = documents(raw)
