@@ -361,7 +361,7 @@ def write_json_atomic(path: Path, document):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default="output")
-    parser.add_argument("--existing", default="data/nintendo_master.json")
+    parser.add_argument("--existing", default="input/nintendo_master.json")
     parser.add_argument("--chinese-names", default="data/chinese_names.json")
     parser.add_argument("--taiwan-releases", default="data/nintendo_release_dates.json")
     parser.add_argument("--nintendo-languages", default="data/nintendo_languages.json")

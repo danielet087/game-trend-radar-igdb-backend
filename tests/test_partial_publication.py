@@ -7,10 +7,9 @@ import pytest
 
 from nintendo_backend.catalog import build_documents
 from nintendo_backend.persistence import decode_master
-from scripts.primary_publication import publish_primary
-from scripts.publish import FILES, PublishError, _serialize, publish, validate_bundle
-from test_primary_state import primary_git, SOURCE
-from test_publish import bundle, NOW, CHECKED, RecordingClient
+from scripts.publish import FILES, PublishError, _serialize, validate_bundle
+from test_primary_state import primary_db, publish_now, SOURCE  # noqa: F401  (fixture)
+from test_publish import bundle, NOW, CHECKED
 
 OLDER = "2026-10-02T16:05:00Z"
 
@@ -31,13 +30,8 @@ def partial_bundle():
 def seed_prior(db, store, prior):
     head, _ = store.read_files(db, SOURCE)
     store.publish_patch(db, SOURCE, base_generation=head["generation"],
-        changed={path: raw.encode() for path, raw in _serialize(prior).items()}, operation_id="prior-ledger")
-
-
-@pytest.fixture
-def partial_primary_git(primary_git, monkeypatch):
-    monkeypatch.setenv("RADAR_DATABASE_PRIMARY", "1")
-    return primary_git
+        changed={path: raw.encode() for path, raw in _serialize(prior).items()}, operation_id="prior-ledger",
+        projection_required=False)
 
 
 def test_partial_gate_rebuilds_fresh_public_without_refreshing_retained_observation():
@@ -86,31 +80,13 @@ def test_partial_does_not_relax_metadata_or_fresh_public_qualification(mutate):
         validate_bundle(current, now=NOW)
 
 
-def test_partial_is_rejected_before_legacy_remote_writes(monkeypatch):
-    monkeypatch.setenv("RADAR_DATABASE_PRIMARY", "0")
-    _, current = partial_bundle()
-    client = RecordingClient()
-    with pytest.raises(PublishError, match="partial_collection_requires_database_primary"):
-        publish(current, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
-
-
-def test_direct_primary_entry_also_requires_database_flag_for_partial(monkeypatch):
-    monkeypatch.setenv("RADAR_DATABASE_PRIMARY", "0")
-    _, current = partial_bundle()
-    with pytest.raises(PublishError, match="partial_collection_requires_database_primary"):
-        publish_primary(current, RecordingClient(), now=NOW, slot=CHECKED,
-            trigger_source="manual", run_id="1234", repository=object())
-
-
-def test_primary_persists_partial_truthfully_and_projects_unchanged_retained_row(partial_primary_git, monkeypatch):
-    db, store, repository, git, remote = partial_primary_git
+def test_primary_persists_partial_truthfully_and_projects_unchanged_retained_row(primary_db, monkeypatch):
+    db, store = primary_db
     prior, current = partial_bundle()
     # The CAS check must also decode a compressed previous ledger.
     monkeypatch.setattr("nintendo_backend.persistence.ENCODE_THRESHOLD_BYTES", 1)
     seed_prior(db, store, prior)
-    result = publish_primary(current, RecordingClient(), now=NOW, slot=CHECKED,
-        trigger_source="manual", run_id="1234", repository=repository())
+    result = publish_now(current)
     _, files = store.read_files(db, SOURCE)
     master = decode_master(json.loads(files["data/nintendo_master.json"]))
     status = json.loads(files["data/nintendo_refresh_status.json"])
@@ -125,12 +101,11 @@ def test_primary_persists_partial_truthfully_and_projects_unchanged_retained_row
         decision = decide(now=NOW, receipt=receipt)
         assert decision["should_collect"] is True and decision["reason"] == "partial_history_lookup_due"
     assert store.projection_pending(db, SOURCE) == []
-    assert git(remote, "show", "main:data/nintendo_master.json") == files["data/nintendo_master.json"].decode().strip()
 
 
 @pytest.mark.parametrize("change", ["forged_retained", "previously_public"])
-def test_primary_validates_retention_against_actual_previous_database(partial_primary_git, change):
-    db, store, repository, _, _ = partial_primary_git
+def test_primary_validates_retention_against_actual_previous_database(primary_db, change):
+    db, store = primary_db
     prior, current = partial_bundle()
     if change == "forged_retained":
         current["nintendo_master.json"]["games"]["igdb:415392"]["cover_image"] = "https://images.igdb.com/new.jpg"
@@ -140,14 +115,13 @@ def test_primary_validates_retention_against_actual_previous_database(partial_pr
     seed_prior(db, store, prior)
     head, before = store.read_files(db, SOURCE)
     with pytest.raises(PublishError, match="retained_candidate_changed_in_database"):
-        publish_primary(current, RecordingClient(), now=NOW, slot=CHECKED,
-            trigger_source="manual", run_id="1234", repository=repository())
+        publish_now(current)
     after_head, after = store.read_files(db, SOURCE)
     assert after_head["generation"] == head["generation"] and after == before
 
 
-def test_cas_retry_cannot_overwrite_a_concurrently_refreshed_retained_candidate(partial_primary_git, monkeypatch):
-    db, store, repository, _, _ = partial_primary_git
+def test_cas_retry_cannot_overwrite_a_concurrently_refreshed_retained_candidate(primary_db, monkeypatch):
+    db, store = primary_db
     prior, current = partial_bundle()
     seed_prior(db, store, prior)
     original = store.publish_patch
@@ -159,12 +133,12 @@ def test_cas_retry_cannot_overwrite_a_concurrently_refreshed_retained_candidate(
         if not raced:
             raced.append(True)
             original(client, source, base_generation=options["base_generation"],
-                changed={"data/nintendo_master.json": json.dumps(newer).encode()}, operation_id="newer-retained-row")
+                changed={"data/nintendo_master.json": json.dumps(newer).encode()}, operation_id="newer-retained-row",
+                projection_required=False)
         return original(client, source, **options)
     monkeypatch.setattr(store, "publish_patch", race)
     with pytest.raises(PublishError, match="retained_candidate_changed_in_database"):
-        publish_primary(current, RecordingClient(), now=NOW, slot=CHECKED,
-            trigger_source="manual", run_id="1234", repository=repository())
+        publish_now(current)
     _, files = store.read_files(db, SOURCE)
     actual = decode_master(json.loads(files["data/nintendo_master.json"]))
     assert actual["games"]["igdb:415392"]["hypes"] == 11
