@@ -178,13 +178,8 @@ def test_hk_publication_gate_rebuilds_the_repository_registry_from_another_direc
     assert data == original
 
 
-class NoWritesClient:
-    def __init__(self):
-        self.calls = []
-
-    def preflight(self, repo):
-        self.calls.append(repo)
-        raise AssertionError("Untrusted evidence reached remote write preparation")
+def no_writes(*args, **kwargs):
+    raise AssertionError("Untrusted evidence reached the database publication")
 
 
 @pytest.mark.parametrize("field,value", [
@@ -194,14 +189,13 @@ class NoWritesClient:
     ("official_verified_at", "2026-10-03T16:05:00"), ("source_region", "hong_kong"),
     ("source_timestamp", 1000000000), ("official_release_time_utc", "2027-02-28T16:00:00Z"),
 ])
-def test_matching_master_and_public_cannot_forge_official_hk_dates(hk_bundle, field, value):
+def test_matching_master_and_public_cannot_forge_official_hk_dates(hk_bundle, field, value, monkeypatch):
     data, _ = hk_bundle
     for row in (data["nintendo_master.json"]["games"]["igdb:123"], data["nintendo_upcoming.json"]["games"][0]):
         row["releases"][0][field] = value
-    client = NoWritesClient()
+    monkeypatch.setattr("scripts.primary_publication.publish_primary", no_writes)
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
 
 
 def test_hk_registry_removal_does_not_change_igdb_only_calendar(hk_bundle):

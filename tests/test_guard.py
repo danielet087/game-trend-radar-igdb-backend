@@ -73,8 +73,7 @@ def test_incomplete_receipt_cannot_prevent_retry():
 def test_guard_outputs_only_safe_decision_and_never_exception_text(monkeypatch, tmp_path, capsys):
     def fail(*args, **kwargs):
         raise RuntimeError("SECRET-FROM-HEADERS")
-    monkeypatch.setattr("scripts.guard.GitHub.read_json", fail)
-    monkeypatch.setenv("FRONTEND_REPO_TOKEN", "SECRET-FROM-HEADERS")
+    monkeypatch.setattr("radar_core.storage.primary.read_json", fail)
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     assert main([]) == 1
     output = capsys.readouterr().out

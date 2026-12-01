@@ -108,28 +108,20 @@ def test_malformed_mode_metadata_fails_without_coercion(changes, error):
         normalize_game(raw_game(**changes), START, END, CHECKED)
 
 
-def test_publication_rebuild_rejects_matching_master_and_public_forged_modes_before_writes():
+def test_publication_rebuild_rejects_matching_master_and_public_forged_modes_before_writes(monkeypatch):
     raw = raw_game(game_modes=[{"id": 1, "name": "Single player"}],
                    multiplayer_modes=[{"platform": {"id": 130}, "onlinemax": 1}])
     bundle = dict(zip(FILES, build_documents([raw], start=START, checked_at=CHECKED)))
     validate_bundle(bundle, now=NOW)
 
-    class Client:
-        def __init__(self):
-            self.calls = []
-
-        def preflight(self, repo):
-            self.calls.append(repo)
-
-        def commit_files(self, repo, files, message):
-            self.calls.append(repo)
+    def no_writes(*args, **kwargs):
+        raise AssertionError("forged modes reached the database")
+    monkeypatch.setattr("scripts.primary_publication.publish_primary", no_writes)
 
     for field, forged in (("game_modes", [{"id": 2, "name": "Multiplayer"}]),
                           ("multiplayer_modes", [{"platform": {"id": 508}, "onlinemax": 4}])):
         changed = deepcopy(bundle)
         changed["nintendo_master.json"]["games"]["igdb:123"][field] = forged
         changed["nintendo_upcoming.json"]["games"][0][field] = forged
-        client = Client()
         with pytest.raises(PublishError, match="master_qualification_gate_failed"):
-            publish(changed, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-        assert client.calls == []
+            publish(changed, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")

@@ -8,7 +8,7 @@ import os
 import re
 from zoneinfo import ZoneInfo
 
-from scripts.publish import FRONTEND, GitHub, PublishError
+from scripts.publish import FRONTEND
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 UTC_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
@@ -167,12 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         target_slot(now, args.target_slot, args.trigger_source)
         if args.force and args.trigger_source != "manual":
             raise ValueError("force_requires_manual")
-        if os.environ.get("RADAR_DATABASE_PRIMARY") == "1":
-            from radar_core.storage.primary import read_json
-            receipt = read_json(FRONTEND, "data/nintendo_refresh_status.json")
-        else:
-            client = GitHub(os.environ.get("FRONTEND_REPO_TOKEN", "").strip())
-            receipt = client.read_json(FRONTEND, "data/nintendo_refresh_status.json")
+        from radar_core.storage.primary import read_json
+        receipt = read_json(FRONTEND, "data/nintendo_refresh_status.json")
         result = decide(now=now, requested=args.target_slot, source=args.trigger_source,
                         force=args.force, receipt=receipt)
         print(json.dumps(result, ensure_ascii=False))

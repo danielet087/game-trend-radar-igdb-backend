@@ -1,38 +1,20 @@
-"""Commit a validated console bundle and project the acknowledged database state."""
+"""Commit a validated console bundle to the database, without Git."""
 from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
 import json
-import os
-from pathlib import Path
-import subprocess
 import tempfile
 
 from scripts.publish import FILES, FRONTEND, PublishError, _serialize, retained_unavailable_ids
 
 
 @contextmanager
-def projection_repository(token):
-    """Short-lived credentials are supplied only to Git's askpass environment."""
-    from radar_core.publication import SubprocessGitRepository
-    with tempfile.TemporaryDirectory(prefix="radar-igdb-projection-") as folder:
-        base = Path(folder)
-        root = base / "frontend"
-        try:
-            subprocess.run(["git", "clone", "--depth", "1", "--no-tags",
-                            f"https://github.com/{FRONTEND}.git", str(root)],
-                           check=True, capture_output=True, timeout=180)
-        except (OSError, subprocess.SubprocessError):
-            raise PublishError("frontend_projection_checkout_failed") from None
-        askpass = base / "askpass.py"
-        askpass.write_text("#!/usr/bin/env python3\nimport os,sys\n"
-                           "print('x-access-token' if 'username' in sys.argv[1].lower() "
-                           "else os.environ['RADAR_PROJECTION_TOKEN'])\n", encoding="utf-8")
-        askpass.chmod(0o700)
-        environment = {"GIT_ASKPASS": str(askpass), "GIT_TERMINAL_PROMPT": "0",
-                       "RADAR_PROJECTION_TOKEN": token}
-        yield SubprocessGitRepository(root, disposable_checkout=True, environment=environment)
+def database_workspace():
+    """A temporary directory holding the frontend source's newest database snapshot."""
+    from radar_core.storage.workspace import DatabaseWorkspace
+    with tempfile.TemporaryDirectory(prefix="radar-igdb-publication-") as folder:
+        yield DatabaseWorkspace(folder, FRONTEND, disposable_workspace=True)
 
 
 def _decode_ledger(raw):
@@ -154,12 +136,10 @@ def _mirror_ledger(raw):
         return {"status": "mirror_failed", "code": str(code)}
 
 
-def publish_primary(bundle, client, *, now, slot, trigger_source, run_id, repository=None):
+def publish_primary(bundle, *, now, slot, trigger_source, run_id, repository=None):
     from scripts.guard import utc_text
     retained_ids = retained_unavailable_ids(bundle)
     partial = bool(retained_ids)
-    if partial and os.environ.get("RADAR_DATABASE_PRIMARY") != "1":
-        raise PublishError("partial_collection_requires_database_primary")
     retained_rows = {"igdb:" + str(id_): deepcopy(bundle["nintendo_master.json"]["games"]["igdb:" + str(id_)])
                      for id_ in retained_ids}
     committed = deepcopy(bundle)
@@ -184,7 +164,7 @@ def publish_primary(bundle, client, *, now, slot, trigger_source, run_id, reposi
         files = {path: raw for path, raw in files.items() if path != STATE_PATH}
     options = dict(generated_at=status["generated_at"], retained_rows=retained_rows, ledger_stage=ledger_stage)
     if repository is None:
-        with projection_repository(client.token) as target:
+        with database_workspace() as target:
             receipt = _publish(files, repository=target, **options)
     else:
         receipt = _publish(files, repository=repository, **options)

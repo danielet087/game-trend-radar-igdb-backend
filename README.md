@@ -2,17 +2,15 @@
 
 儲存庫：`danielet087/game-trend-radar-igdb-backend`。目前處理 Nintendo Switch（NS）、Nintendo Switch 2（NS2）與 PlayStation 5（PS5）的新作候選、人氣條件及平台別發售資料。公開月曆沿用 `danielet087/game-trend-radar`，Steam 與 IGDB 的原始人氣數不混成同一種分數。
 
-## Turso 主庫模式
+## 資料放在資料庫
 
-實際執行流程位於 Twitch 後端。該儲存庫變數 `RADAR_DATABASE_PRIMARY=1` 時，
-每日回條與完整候選均從 Turso 主庫讀取；收集後先以版本檢查原子保存 master、
-upcoming 與 `persisted` 回條，再由共用發布器輸出主庫完整只讀快照。
-`persisted` 只代表主庫保存成功；Git 交付成功另有實際 commit 回條，失敗留在待發布佇列，
-不重複執行已完成的每日收集。
-主庫失敗不會改讀 Git 或以空候選重新開始。原始證據與壓縮主檔完整保存，
-人工核對的名稱／語言／商品登錄檔繼續作為 Git 版本化設定。
-`RADAR_DATABASE_MIGRATION_PAUSE=1` 可於切換期間暫停實際執行 workflow。
-下文的前端持久化與後端鏡像行為，僅適用主庫模式尚未啟用的相容路徑。
+實際執行流程位於 Twitch 後端。每日回條與完整候選都從 Turso 主庫讀取；
+收集後以版本檢查一次原子保存 master、upcoming 與 `persisted` 回條，網站直接讀主庫。
+發布用共用的 `DatabaseWorkspace`：在暫存資料夾放主庫最新快照、改好三個檔再寫回，
+不用 Git checkout、commit 或 push，也不需要 `FRONTEND_REPO_TOKEN`。
+`persisted` 代表主庫保存成功，同一每日 slot 不會重複收集。
+主庫讀不到或失敗時直接停止，不會以空候選重新開始。原始證據與壓縮主檔完整保存，
+人工核對的名稱／語言／商品登錄檔（本倉庫 `data/`）繼續作為 Git 版本化設定。
 
 ## 收錄規則
 
@@ -46,11 +44,11 @@ python -m nintendo_backend.exclusivity --output-dir output
 
 `--existing input/nintendo_master.json` 載入持久候選，重新查詢既有遊戲的平台與日期。`id` 使用 `igdb:<ID>`，不與 Steam app ID 衝突。
 
-資料庫主庫模式下，`nintendo_master.json` 搬往不投影到 Git、也不上網站的資料庫專用來源 `danielet087/game-trend-radar-igdb-backend@nintendo-state`（`scripts/state_store.py`）。前端來源還有這個檔時，它仍是權威，每輪照舊與公開檔一起發布，再把相同位元組鏡像到專用來源（鏡像失敗只警告）；backend 的 `scripts/move_nintendo_state.py retire` 確認三份（專用來源、前端資料庫、前端 Git）相同後移除前端這份，之後每輪先把候選主資料寫進專用來源（不可比已存的舊、保留列必須未變），再發布兩個公開檔。`restore` 可放回前端。Git 模式讀不到候選主資料時一律失敗，不會當成第一次執行。
+`nintendo_master.json` 搬往不投影到 Git、也不上網站的資料庫專用來源 `danielet087/game-trend-radar-igdb-backend@nintendo-state`（`scripts/state_store.py`）。前端來源還有這個檔時，它仍是權威，每輪照舊與公開檔一起發布，再把相同位元組鏡像到專用來源（鏡像失敗只警告）；backend 的 `scripts/move_nintendo_state.py retire` 確認三份（專用來源、前端資料庫、前端 Git）相同後移除前端這份，之後每輪先把候選主資料寫進專用來源（不可比已存的舊、保留列必須未變），再發布兩個公開檔。`restore` 可放回前端。讀不到候選主資料時一律失敗，不會當成第一次執行。
 
 HTTP 成功但缺少遊戲時，先只補查缺失 ID（小批次，再逐筆），整輪最多 20 次補查 query，
 仍受原有節流與時間上限約束。補查後仍缺少、但已有完整歷史且原本不在公開月曆的候選，
-可在主庫模式保留整筆舊資料及原 `checked_at`；不更換 ID、不補造資料，也不重新標成今天已查。
+可保留整筆舊資料及原 `checked_at`；不更換 ID、不補造資料，也不重新標成今天已查。
 下一輪仍會查詢該 ID。公開過的候選、全新 ID、HTTP 錯誤、重複或非預期 ID、格式錯誤不適用此例外。
 
 這類收集明示 `complete=false`、`lookup_complete=false`、`ledger_complete=true` 與
@@ -81,7 +79,7 @@ Cloudflare 的既有控制器每天台灣 **08:30** 派發獨立的 **Collect IG
 
 可在上述 workflow 的 **Run workflow** 手動執行。`target_slot` 空白代表實際手動時間；Cloudflare 傳入每日原定 UTC slot。發布前會在 concurrency 內檢查持久回條，避免同一每日 slot 重複執行。第一次部署 workflow 會自動收集一次。
 
-發布器僅更新白名單 IGDB 主機 JSON，合併最新 Git tree，不覆寫 Steam／Twitch 資料。完整候選與回條持久保存在前端 `data/`；同時鏡像到本倉庫 `data/`。若既有 `FRONTEND_REPO_TOKEN` 尚未涵蓋新倉庫的 Contents write 權限，會明示鏡像被阻擋，前端候選與月曆仍可正常更新。日後擴充該 Token 的新倉庫權限即可恢復鏡像，不需要改收集程式。
+發布器只改三個 IGDB 主機 JSON，每次從主庫最新快照開始；別的收集器同時寫入時會重讀再套用（最多 8 次），不覆寫 Steam／Twitch 資料。完整候選與回條只存在主庫，不再寫進任何 Git 倉庫。
 
 ## 資料限制
 

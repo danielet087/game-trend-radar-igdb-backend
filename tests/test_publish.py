@@ -3,15 +3,27 @@ from datetime import date, datetime, timezone
 import json
 
 import pytest
-import requests
 
 from nintendo_backend.catalog import build_documents
 from nintendo_backend.chinese_names import SteamNameClient, enrich_documents, names
 import scripts.publish as P
-from scripts.publish import ALLOWED_PATHS, BACKEND, FILES, FRONTEND, GitHub, PublishError, _serialize, main, publish, validate_bundle
+from scripts.publish import FILES, PublishError, _serialize, main, publish, validate_bundle
 
 NOW = datetime(2026, 10, 3, 16, 15, tzinfo=timezone.utc)
 CHECKED = "2026-10-03T16:05:00Z"
+
+
+PUBLISHED = []
+
+
+@pytest.fixture(autouse=True)
+def recorded_publication(monkeypatch):
+    """Publication is recorded, not performed: every gate must stop before it."""
+    PUBLISHED.clear()
+    def record(bundle, **options):
+        PUBLISHED.append((deepcopy(bundle), options))
+        return {"status": "published"}
+    monkeypatch.setattr("scripts.primary_publication.publish_primary", record)
 
 
 def bundle():
@@ -22,80 +34,6 @@ def bundle():
                               "date": int(datetime(2026, 10, 15, tzinfo=timezone.utc).timestamp()), "region": 8}]}
     docs = build_documents([raw], start=date(2026, 10, 4), checked_at=CHECKED)
     return dict(zip(FILES, docs))
-
-
-class RecordingClient:
-    def __init__(self, backend_error=None, frontend_error=None):
-        self.backend_error = backend_error
-        self.frontend_error = frontend_error
-        self.calls = []
-
-    def preflight(self, repo):
-        self.calls.append(("preflight", repo))
-        if repo == BACKEND and self.backend_error:
-            raise self.backend_error
-        if repo == FRONTEND and self.frontend_error:
-            raise self.frontend_error
-
-    def commit_files(self, repo, files, message):
-        assert set(files) == ALLOWED_PATHS
-        self.calls.append(("commit", repo, {path: json.loads(content) for path, content in files.items()}))
-        return "a" * 40 if repo == BACKEND else "b" * 40
-
-
-def test_backend_permission_failure_still_persists_complete_frontend_master(capsys):
-    client = RecordingClient(backend_error=PublishError("github_http_error", 403))
-    result = publish(bundle(), client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert result["complete"] is True and result["backend_mirror"] == "blocked"
-    frontend = next(call[2] for call in client.calls if call[:2] == ("commit", FRONTEND))
-    assert frontend["data/nintendo_master.json"]["games"]["igdb:12345"]["raw"]["hypes"] == 30
-    receipt = frontend["data/nintendo_refresh_status.json"]
-    assert receipt["status"] == "published" and receipt["published_run_id"] == "1234"
-    assert receipt["backend_error"] == {"reason": "github_http_error", "http_status": 403}
-    assert "::warning::" in capsys.readouterr().out
-
-
-def test_backend_state_saved_before_frontend_and_does_not_claim_publication():
-    client = RecordingClient()
-    result = publish(bundle(), client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    commits = [call for call in client.calls if call[0] == "commit"]
-    assert [call[1] for call in commits] == [BACKEND, FRONTEND]
-    assert commits[0][2]["data/nintendo_refresh_status.json"]["status"] == "prepared"
-    assert commits[0][2]["data/nintendo_refresh_status.json"]["complete"] is False
-    assert result["backend_mirror"] == "published"
-
-
-def test_frontend_permission_failure_cannot_publish_backend_or_report_complete():
-    client = RecordingClient(frontend_error=PublishError("repository_write_denied", 403))
-    with pytest.raises(PublishError):
-        publish(bundle(), client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert not any(call[0] == "commit" for call in client.calls)
-
-
-def test_backend_read_access_with_denied_contents_write_uses_same_durable_fallback():
-    class WriteDenied(RecordingClient):
-        def commit_files(self, repo, files, message):
-            if repo == BACKEND:
-                raise PublishError("github_http_error", 403)
-            return super().commit_files(repo, files, message)
-    client = WriteDenied()
-    result = publish(bundle(), client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert result["backend_mirror"] == "blocked" and result["complete"] is True
-    assert any(call[:2] == ("commit", FRONTEND) for call in client.calls)
-
-
-def test_frontend_write_denial_raises_after_preserving_only_prepared_backend_state():
-    class WriteDenied(RecordingClient):
-        def commit_files(self, repo, files, message):
-            if repo == FRONTEND:
-                raise PublishError("github_http_error", 403)
-            return super().commit_files(repo, files, message)
-    client = WriteDenied()
-    with pytest.raises(PublishError):
-        publish(bundle(), client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    commits = [call for call in client.calls if call[0] == "commit"]
-    assert len(commits) == 1 and commits[0][1] == BACKEND
-    assert commits[0][2]["data/nintendo_refresh_status.json"]["complete"] is False
 
 
 @pytest.mark.parametrize("mutation", [
@@ -119,10 +57,9 @@ def test_frontend_write_denial_raises_after_preserving_only_prepared_backend_sta
 def test_gate_rejects_incomplete_or_ineligible_data_before_remote_writes(mutation):
     data = bundle()
     mutation(data)
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def test_unmodified_bundle_passes_full_formal_qualification_gate():
@@ -223,10 +160,9 @@ def test_ps5_matching_public_master_and_investigation_cannot_self_authorize_proo
             row["platform_language_support"]["PS5"]["languages"].update(tchinese=True, chinese=True)
         else:
             row["releases"][0]["official_product_id"] = "10000001"
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(ps5_bundle, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(ps5_bundle, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 STORE_PRODUCT = "JP0005-PPSA23593_00-APPLICATION00000"
@@ -279,10 +215,9 @@ def test_ps5_taiwan_store_day_rebuilds_from_the_master_state(ps5_store_bundle):
 ])
 def test_ps5_taiwan_store_rows_cannot_be_forged(ps5_store_bundle, forge):
     forge(ps5_store_bundle["nintendo_master.json"]["games"]["igdb:12345"], ps5_store_bundle["nintendo_upcoming.json"]["games"][0])
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(ps5_store_bundle, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(ps5_store_bundle, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def switch_state(raw, **changes):
@@ -315,10 +250,9 @@ def test_taiwan_switch_day_rebuilds_from_the_master_state(switch_store_bundle):
 ])
 def test_taiwan_switch_rows_cannot_be_forged(switch_store_bundle, forge):
     forge(switch_store_bundle["nintendo_master.json"]["games"]["igdb:12345"], switch_store_bundle["nintendo_upcoming.json"]["games"][0])
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(switch_store_bundle, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(switch_store_bundle, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 @pytest.fixture
@@ -359,10 +293,9 @@ def test_matching_master_and_public_cannot_forge_nintendo_language_evidence(lang
     data, _ = language_bundle
     for row in (data["nintendo_master.json"]["games"]["igdb:12345"], data["nintendo_upcoming.json"]["games"][0]):
         mutate(row["platform_language_support"]["NS"])
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def test_removing_approved_language_registry_withdraws_existing_confirmation(language_bundle):
@@ -404,10 +337,9 @@ def test_matching_master_and_public_cannot_forge_edition_metadata(edition_bundle
     data, _ = edition_bundle
     for row in (data["nintendo_master.json"]["games"]["igdb:12345"], data["nintendo_upcoming.json"]["games"][0]):
         row["platform_editions"]["NS"].update(change)
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def test_edition_claim_is_withdrawn_when_registry_review_is_removed(edition_bundle):
@@ -460,10 +392,9 @@ def test_matching_master_and_public_cannot_forge_igdb_date_or_official_confirmat
     data, _ = taiwan_date_bundle
     for row in (data["nintendo_master.json"]["games"]["igdb:12345"], data["nintendo_upcoming.json"]["games"][0]):
         row["releases"][0][field] = value
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def test_removed_taiwan_date_registry_leaves_igdb_calendar_publishable(taiwan_date_bundle):
@@ -498,10 +429,10 @@ def test_gate_rebuild_uses_repository_official_name_before_conflicting_igdb_chin
     original = deepcopy(data)
     validate_bundle(data, now=NOW)
     assert data == original
-    client = RecordingClient()
-    publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    frontend = next(call[2] for call in client.calls if call[:2] == ("commit", FRONTEND))
-    assert frontend["data/nintendo_upcoming.json"]["games"][0]["display_name"] == "任天堂官方冒險"
+    publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    published, options = PUBLISHED[0]
+    assert options["run_id"] == "1234" and options["slot"] == CHECKED
+    assert published["nintendo_upcoming.json"]["games"][0]["display_name"] == "任天堂官方冒險"
 
 
 @pytest.mark.parametrize("fields", [
@@ -514,10 +445,9 @@ def test_gate_rejects_self_reported_official_name_changes_before_remote_writes(o
     data, _, _ = official_name_bundle
     data["nintendo_master.json"]["games"]["igdb:12345"].update(fields)
     data["nintendo_upcoming.json"]["games"][0].update(fields)
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def test_gate_does_not_accept_an_official_registry_claim_missing_from_repository_registry(official_name_bundle):
@@ -527,10 +457,9 @@ def test_gate_does_not_accept_an_official_registry_claim_missing_from_repository
     # evidence, but none of them authorize an absent curated registry entry.
     assert data["nintendo_master.json"]["games"]["igdb:12345"]["name_evidence"] == names(
         data["nintendo_master.json"]["games"]["igdb:12345"]["raw"], registry=registry)["name_evidence"]
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 def test_gate_accepts_identity_verified_steam_names_and_preserves_master_only_lookup_state():
@@ -553,10 +482,9 @@ def test_gate_accepts_identity_verified_steam_names_and_preserves_master_only_lo
     # Both copies agreeing cannot authorize a name URL for a different game.
     master["games"]["igdb:12345"]["name_url"] = "https://store.steampowered.com/app/22/"
     public["games"][0]["name_url"] = "https://store.steampowered.com/app/22/"
-    client = RecordingClient()
     with pytest.raises(PublishError):
-        publish(data, client, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
-    assert client.calls == []
+        publish(data, now=NOW, slot=CHECKED, trigger_source="manual", run_id="1234")
+    assert PUBLISHED == []
 
 
 class Response:
@@ -565,60 +493,6 @@ class Response:
 
     def json(self):
         return self.payload
-
-
-class ConcurrentSession:
-    def __init__(self):
-        self.head_reads = 0
-        self.requests = []
-        self.ref_writes = 0
-
-    def request(self, method, url, **kwargs):
-        self.requests.append((method, url, kwargs))
-        assert url.startswith("https://api.github.com/repos/" + FRONTEND + "/")
-        assert kwargs["allow_redirects"] is False
-        if url.endswith("/git/ref/heads/main"):
-            self.head_reads += 1
-            return Response(200, {"object": {"sha": str(self.head_reads) * 40}})
-        if "/git/commits/" in url:
-            return Response(200, {"tree": {"sha": "a" * 39 + str(self.head_reads)}})
-        if url.endswith("/git/blobs"):
-            return Response(201, {"sha": "b" * 40})
-        if url.endswith("/git/trees"):
-            return Response(201, {"sha": "c" * 40})
-        if url.endswith("/git/commits"):
-            return Response(201, {"sha": "d" * 39 + str(self.head_reads)})
-        if url.endswith("/git/refs/heads/main"):
-            self.ref_writes += 1
-            return Response(422 if self.ref_writes == 1 else 200, {"object": {"sha": kwargs["json"]["sha"]}})
-        raise AssertionError("Unexpected request")
-
-
-def test_fast_forward_conflict_rebuilds_tree_from_new_head_and_preserves_other_paths():
-    session = ConcurrentSession()
-    client = GitHub("masked-secret", session)
-    files = {path: "{}\n" for path in ALLOWED_PATHS}
-    result = client.commit_files(FRONTEND, files, "Publish Nintendo")
-    assert result == "d" * 39 + "2"
-    trees = [item[2]["json"] for item in session.requests if item[1].endswith("/git/trees")]
-    assert [tree["base_tree"] for tree in trees] == ["a" * 39 + "1", "a" * 39 + "2"]
-    assert all({row["path"] for row in tree["tree"]} == ALLOWED_PATHS for tree in trees)
-    refs = [item[2]["json"] for item in session.requests if item[0] == "PATCH"]
-    assert all(ref["force"] is False for ref in refs)
-
-
-def test_path_whitelist_rejects_overwriting_steam_data():
-    client = GitHub("masked-secret", ConcurrentSession())
-    with pytest.raises(PublishError, match="unapproved_publication_paths"):
-        client.commit_files(FRONTEND, {"data/steam_upcoming.json": "{}"}, "Unsafe")
-
-
-def test_repository_whitelist_never_sends_credentials_to_another_host():
-    session = ConcurrentSession()
-    client = GitHub("masked-secret", session)
-    with pytest.raises(PublishError, match="unapproved_repository"):
-        client.request("GET", "/repos/unapproved/repository")
-    assert session.requests == []
 
 
 def test_dense_candidate_ledger_compacts_transport_without_losing_raw_evidence():
@@ -654,30 +528,14 @@ def test_large_master_publication_transport_is_resumable_by_the_collector(tmp_pa
     assert load_existing(path) == data["nintendo_master.json"]
 
 
-@pytest.mark.parametrize("method,suffix,operation", [("POST", "/git/blobs", "blob"),
-    ("POST", "/git/trees", "tree"), ("POST", "/git/commits", "commit"),
-    ("PATCH", "/git/refs/heads/main", "ref"), ("GET", "", "read")])
-def test_http_failure_identifies_only_fixed_operation_and_sanitized_error_detail(method, suffix, operation):
-    class FailedSession:
-        def request(self, *args, **kwargs):
-            return Response(422, {"message": "Invalid request SECRET-CREDENTIAL and private response"})
-    client = GitHub("SECRET-CREDENTIAL", FailedSession())
-    with pytest.raises(PublishError) as caught:
-        client.request(method, "/repos/" + FRONTEND + suffix, {})
-    error = caught.value
-    assert error.reason == f"github_{operation}_http_error" and error.status == 422
-    assert error.detail == "invalid_request" and "SECRET" not in str(error)
-
-
-def test_main_does_not_print_request_exception_or_credentials(tmp_path, monkeypatch, capsys):
+def test_main_does_not_print_exception_text(tmp_path, monkeypatch, capsys):
     for name, payload in bundle().items():
         (tmp_path / name).write_text(json.dumps(payload), encoding="utf-8")
-    monkeypatch.setenv("FRONTEND_REPO_TOKEN", "DO-NOT-LOG-THIS-TOKEN")
     monkeypatch.setenv("GITHUB_RUN_ID", "1234")
     def fail(*args, **kwargs):
-        raise requests.ConnectionError("DO-NOT-LOG-THIS-TOKEN and response body")
-    monkeypatch.setattr("scripts.publish.GitHub.preflight", fail)
-    # Use a runtime-current window so the gate reaches the failing transport.
+        raise RuntimeError("DO-NOT-LOG-THIS and response body")
+    monkeypatch.setattr("scripts.primary_publication.publish_primary", fail)
+    # Use a runtime-current window so the gate reaches the failing publication.
     monkeypatch.setattr("scripts.publish.validate_bundle", lambda *args, **kwargs: None)
     monkeypatch.setattr("scripts.guard.target_slot", lambda *args, **kwargs: CHECKED)
     assert main(["--output-dir", str(tmp_path), "--target-slot", CHECKED]) == 1
