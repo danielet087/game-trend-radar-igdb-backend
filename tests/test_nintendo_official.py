@@ -114,6 +114,15 @@ def test_an_older_product_with_the_same_title_does_not_hide_the_games_own():
     assert O.match(rows, {"igdb:1": (game("Tetris"), {}, {"NS2": None})}) == {}
 
 
+def test_a_japanese_form_of_a_character_matches_taiwans_form():
+    rows = O.products({SEARCH_URL: [searched(title="進擊的巨人３", day="2026-12-10", nsuid="70010000136975")]})
+    found = O.match(rows, {"igdb:1": ({"id": 1, "name": "Attack on Titan 3"}, {"name_zh_tw": "進撃的巨人３"},
+                                      {"NS2": date(2026, 12, 10)})})
+    assert found["igdb:1"]["NS2"]["nsuid"] == "70010000136975"
+    # Characters both scripts use with other meanings stay as they are.
+    assert O.normalize("台灣") != O.normalize("臺灣")
+
+
 def product(**changes):
     return {"nsuid": "70010000105918", "titles": ["暗喻幻想：ReFantazio（Metaphor: ReFantazio）"],
             "tw_title": "暗喻幻想：ReFantazio（Metaphor: ReFantazio）", "hk_title": None,

@@ -44,6 +44,12 @@ FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
 # A released PS5 game's Taiwan product page is read again every three days for
 # this long, for its price; its Taiwan day stays final.
 PRICE_DAYS_AFTER_RELEASE = 30
+# A released PS5 version the Taiwan store has not confirmed is checked daily
+# for this many days from its release day: the store often lists it late.
+RECHECK_DAYS_AFTER_RELEASE = 7
+# Before this day a version was checked once after its release, whatever it
+# found; those released within PRICE_DAYS_AFTER_RELEASE are checked once more.
+RECHECK_SINCE = date(2026, 12, 5)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -488,13 +494,14 @@ def apply_languages(languages, evidence, confirmed_at):
 
 
 def is_due(state, game, release_day, today):
-    """Every 3 days until release, daily in the last 14 days, once after it.
+    """Every 3 days until release, daily in the last 14 days, and after it.
 
     release_day is the PS5 day the calendar shows (the Taiwan one when current).
     A changed set of IGDB-linked items is checked at once; a check without an
     answer (an error, the budget or a rate limit) is repeated the next day.
     After release, a confirmed Taiwan product is read every 3 days for
-    PRICE_DAYS_AFTER_RELEASE more days, for its price.
+    PRICE_DAYS_AFTER_RELEASE more days, for its price; one the store has not
+    confirmed is checked daily for RECHECK_DAYS_AFTER_RELEASE days (2026-12-05).
     """
     entry = (state or {}).get("PS5") or {}
     last = _day(entry.get("checked_at"))
@@ -503,8 +510,14 @@ def is_due(state, game, release_day, today):
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
-        product = isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
-        return (bool(product) and (today - release_day).days <= PRICE_DAYS_AFTER_RELEASE
+        since = (today - release_day).days
+        if not isinstance(entry.get("evidence"), dict):
+            # Not on the Taiwan store yet: daily for a week; once more for an
+            # earlier miss from before the daily checks.
+            return last < today and (since <= RECHECK_DAYS_AFTER_RELEASE
+                                     or last < RECHECK_SINCE and since <= PRICE_DAYS_AFTER_RELEASE)
+        product = entry["evidence"].get("product_id")
+        return (bool(product) and since <= PRICE_DAYS_AFTER_RELEASE
                 and (today - last).days >= FAR_INTERVAL_DAYS)
     if today >= release_day:
         return True
