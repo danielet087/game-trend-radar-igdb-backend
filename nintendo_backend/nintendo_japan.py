@@ -25,6 +25,9 @@ stops the run's requests.
 
 A day is used while it is current: confirmed within MAX_AGE, or confirmed on
 or after the day itself. Taiwan's official day still comes first (catalog).
+
+The product's languages (its `lang`) fill a version whose languages nothing
+else gives (apply_languages; the owner, 2026-12-05).
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from . import nintendo_official, nintendo_taiwan
+from .languages import support_entry
 
 SEARCH_URL = "https://search.nintendo.jp/nintendo_soft/search.json"
 SCHEDULE_URL = "https://www.nintendo.com/jp/schedule/"
@@ -64,11 +68,19 @@ ANSWERS = {"confirmed", "unconfirmed"}
 # Lookups before products kept their codes (2026-12-05): a game checked after its
 # day is looked up once more where codes can add something (is_due).
 CODES_SINCE = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
+# Lookups before products kept their languages (2026-12-05): a game with a
+# product found without them is looked up once more (is_due).
+LANGUAGES_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
+# Nintendo Japan's language codes (a product's `lang`) as the site's codes.
+LANGUAGE_CODES = {"ja": "ja", "en": "en", "en_US": "en", "en_GB": "en", "zh_TW": "zh-Hant", "zh_CN": "zh-Hans",
+                  "ko": "ko", "fr": "fr", "fr_US": "fr", "de": "de", "es": "es", "es_US": "es-419", "it": "it",
+                  "nl": "nl", "ru": "ru", "pl": "pl", "pt": "pt", "pt_US": "pt-BR", "th": "th"}
 OUTCOMES = ANSWERS | {"unavailable", "rate_limited", "budget_exhausted"}
 TAIPEI = ZoneInfo("Asia/Taipei")
 _NSUID = re.compile(r"7001\d{10}")
 _CODE = re.compile(r"[A-Z0-9]{5}")
 _SDATE = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
+_LANG = re.compile(r"[a-z]{2}(?:_[A-Z]{2})?")
 
 
 def _stamp(value):
@@ -99,7 +111,10 @@ def source(product):
 
 
 def parse_item(item):
-    """A search result as a full game {platform, title, date, nsuid, code}, or None."""
+    """A search result as a full game {platform, title, date, nsuid, code, lang}, or None.
+
+    lang: the languages Nintendo Japan lists for the product, as its own codes
+    (empty when it lists none)."""
     if not isinstance(item, dict):
         return None
     platform = HARDWARE.get(item.get("hard"))
@@ -119,11 +134,13 @@ def parse_item(item):
     # The display day and the sortable day agree; an approximate day ("2027年春") has no day.
     if dsdate[:10] != day.isoformat():
         return None
-    nsuid, code = item.get("nsuid"), item.get("icode")
+    nsuid, code, lang = item.get("nsuid"), item.get("icode"), item.get("lang")
     code = code.upper() if isinstance(code, str) else None
     return {"platform": platform, "title": " ".join(title.split()), "date": day.isoformat(),
             "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None,
-            "code": code if code and _CODE.fullmatch(code) else None}
+            "code": code if code and _CODE.fullmatch(code) else None,
+            "lang": list(dict.fromkeys(lang)) if isinstance(lang, list) and len(lang) <= 40
+            and all(isinstance(value, str) and _LANG.fullmatch(value) for value in lang) else []}
 
 
 def parse_results(document):
@@ -213,6 +230,7 @@ def match(game, row, products, igdb_days, today, codes=()):
         found[platform] = {key: chosen[key] for key in ("title", "date", "nsuid")}
         if chosen.get("code"):
             found[platform]["code"] = chosen["code"]
+        found[platform]["lang"] = list(chosen.get("lang") or [])
     return found
 
 
@@ -243,7 +261,8 @@ def is_due(state, release_day, today, codes=()):
     next day. A check after the day from before CODES_SINCE is repeated once
     where codes can add something: a product found without its code (for
     Nintendo Taiwan's match), or nothing found while the game has codes (the
-    US eShop pages', nintendo_codes) to look for.
+    US eShop pages', nintendo_codes) to look for. A check from before
+    LANGUAGES_SINCE that found a product is repeated once, for its languages.
     """
     state = state or {}
     attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
@@ -253,6 +272,10 @@ def is_due(state, release_day, today, codes=()):
         return attempted is None or attempted < today
     if last is None or last > today:
         return True
+    products = [state[platform]["product"] for platform in PLATFORMS if isinstance(state.get(platform), dict)]
+    if (today >= LANGUAGES_SINCE.date() and _stamp(state["checked_at"]) < LANGUAGES_SINCE
+            and any("lang" not in product for product in products)):
+        return True  # Once more, for the products' languages (LANGUAGES_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
@@ -267,13 +290,16 @@ def is_due(state, release_day, today, codes=()):
 
 
 def _valid_product(value):
-    if (not isinstance(value, dict) or set(value) - {"code"} != {"title", "date", "nsuid"}
+    if (not isinstance(value, dict) or set(value) - {"code", "lang"} != {"title", "date", "nsuid"}
             or not isinstance(value["title"], str) or not 0 < len(value["title"].strip()) <= 240
             or not _valid_day(value["date"])
             or (value["nsuid"] is not None and not (isinstance(value["nsuid"], str) and _NSUID.fullmatch(value["nsuid"])))
-            or ("code" in value and not (isinstance(value["code"], str) and _CODE.fullmatch(value["code"])))):
+            or ("code" in value and not (isinstance(value["code"], str) and _CODE.fullmatch(value["code"])))
+            or ("lang" in value and not (isinstance(value["lang"], list) and len(value["lang"]) <= 40
+                                         and len(set(value["lang"])) == len(value["lang"])
+                                         and all(isinstance(code, str) and _LANG.fullmatch(code) for code in value["lang"])))):
         return None
-    return dict(value)
+    return deepcopy(value)
 
 
 def codes(state):
@@ -349,6 +375,33 @@ def current(state, platform, checked_at):
     if not entry.get("product") or not confirmed or not now:
         return None, None
     return (entry["product"], entry["confirmed_at"]) if _final(entry) or now - confirmed <= MAX_AGE else (None, None)
+
+
+def apply_languages(languages, state, checked_at):
+    """NS/NS2 languages from Nintendo Japan's list where nothing else is known.
+
+    The owner, 2026-12-05: when neither Nintendo Taiwan nor Hong Kong (nor a
+    reviewed list) gives a version's languages, the languages Nintendo Japan
+    lists for its product stand in, as Japan's (its Japan eShop page). The list
+    is complete when the site can name every language on it, else partial.
+    Returns the platforms filled.
+    """
+    filled = []
+    for code in PLATFORMS:
+        existing = languages.get(code)
+        if existing is None or existing.get("status") != "unknown":
+            continue
+        product, confirmed = current(state, code, checked_at)
+        listed = (product or {}).get("lang") or []
+        found = list(dict.fromkeys(LANGUAGE_CODES[value] for value in listed if value in LANGUAGE_CODES))
+        if not found or not product.get("nsuid"):
+            continue
+        languages[code] = support_entry({
+            "supported_languages": found, "complete": all(value in LANGUAGE_CODES for value in listed),
+            "region": "japan", "source": SOURCE_NAMES["eshop"], "source_url": STORE_URL.format(product["nsuid"]),
+            "checked_at": confirmed, "evidence_type": "official_product_languages"}, product=False)
+        filled.append(code)
+    return filled
 
 
 def japan_release(product, confirmed_at, igdb_record, platform):

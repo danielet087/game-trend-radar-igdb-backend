@@ -290,10 +290,10 @@ class Japan:
         return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
 
 
-def japan_item(title, day, nsuid="70010000999999", code="ABC2A"):
+def japan_item(title, day, nsuid="70010000999999", code="ABC2A", lang=None):
     year, month, date_ = (int(part) for part in day.split("-"))
     return {"title": title, "hard": "05_BEE", "sform": "BEE_DL", "sctg": "dl_soft", "sdate": f"{year}.{month}.{date_}",
-            "dsdate": day + " 00:00:00", "nsuid": nsuid, "icode": code}
+            "dsdate": day + " 00:00:00", "nsuid": nsuid, "icode": code, **({"lang": lang} if lang else {})}
 
 
 JAPAN_URL = "https://store-jp.nintendo.com/item/software/D70010000999999"
@@ -308,7 +308,7 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
         "2026-11-19", "japan", JAPAN_URL, "2026-11-11")
     assert games[1002]["releases"][0]["region"] == "worldwide"  # Not on Nintendo Japan: IGDB's day.
     assert master["games"]["igdb:1001"][J.FIELD]["NS2"]["product"] == {
-        "title": "Metaphor: ReFantazio", "date": "2026-11-19", "nsuid": "70010000999999", "code": "ABC2A"}
+        "title": "Metaphor: ReFantazio", "date": "2026-11-19", "nsuid": "70010000999999", "code": "ABC2A", "lang": []}
     assert J.FIELD not in games[1001]
     assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
     assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
@@ -479,3 +479,18 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert again.urls == [] and status["nintendo_codes"]["due_count"] == 0
     assert next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"][0]["region"] == "taiwan"
     assert master["games"]["igdb:1003"][C.FIELD]["links"][PIXEL_US]["checked_at"] == CHECKED
+
+
+def test_japans_languages_reach_the_page_and_the_publisher_rebuilds_them():
+    # Coral Island (the owner, 2026-12-05): no Taiwan or Hong Kong list; Nintendo Japan lists its languages.
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-19", lang=["ja", "en_US", "zh_CN"])]})
+    (master, public, status), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"))
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    support = meta["platform_language_support"]["NS2"]
+    assert (support["region"], support["source_url"], support["complete"]) == ("japan", JAPAN_URL, True)
+    assert support["languages"]["tchinese"] is False and support["languages"]["schinese"] is True
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    bundle = deepcopy((master, public, status))
+    next(row for row in bundle[1]["games"] if row["igdb_id"] == 1001)["platform_language_support"]["NS2"]["languages"].update(tchinese=True)
+    with pytest.raises(PublishError):
+        validate_bundle(dict(zip(FILES, bundle)), now=NOW)
