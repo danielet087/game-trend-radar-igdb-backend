@@ -60,7 +60,7 @@ EXTRAS_SINCE = datetime(2026, 12, 5, 8, 41, 49, tzinfo=timezone.utc)
 # From this time IGDB's store number alone identifies the game (the owner,
 # 2026-12-05: 「就不用名稱對應 只用商品編號」): a version the store had not
 # confirmed under the name checks is checked once more, released or not.
-NUMBERS_SINCE = datetime(2026, 12, 5, 13, 30, tzinfo=timezone.utc)
+NUMBERS_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
