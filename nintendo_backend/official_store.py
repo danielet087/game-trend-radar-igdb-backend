@@ -9,8 +9,9 @@ without Taiwan's list, that eShop page, read on a cadence (languages_due), the
 product's languages.
 
 The store items IGDB itself links to a PS5 game are read on the Taiwan
-storefront (playstation.PlayStationStoreClient); an item must name the same
-English game, native PS5 version and standard edition
+storefront (playstation.PlayStationStoreClient); the store number is the game,
+whatever the names say, and within a concept the base game is the product the
+store sells as the game on PS5 in its standard edition
 (playstation.parse_store_metadata). Its release instant then replaces IGDB's
 worldwide PS5 day, its PS5 languages fill the version and its page becomes the
 PS5 shop link.
@@ -56,6 +57,10 @@ RECHECK_SINCE = date(2026, 12, 5)
 # without a PS5 day, is checked once more at once (the owner, 2026-12-05:
 # 「能提前更新的就先更新」), not at its next turn up to 3 days on.
 EXTRAS_SINCE = datetime(2026, 12, 5, 8, 41, 49, tzinfo=timezone.utc)
+# From this time IGDB's store number alone identifies the game (the owner,
+# 2026-12-05: 「就不用名稱對應 只用商品編號」): a version the store had not
+# confirmed under the name checks is checked once more, released or not.
+NUMBERS_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -567,6 +572,9 @@ def is_due(state, game, release_day, today):
     if (today >= EXTRAS_SINCE.date() and _stamp(entry["checked_at"]) < EXTRAS_SINCE
             and (release_day is None or release_day >= today)):
         return True  # Once more now, with the demo, early editions and aliases (EXTRAS_SINCE).
+    if (today >= NUMBERS_SINCE.date() and _stamp(entry["checked_at"]) < NUMBERS_SINCE
+            and not isinstance(entry.get("evidence"), dict)):
+        return True  # Once more, by the store number alone (NUMBERS_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
