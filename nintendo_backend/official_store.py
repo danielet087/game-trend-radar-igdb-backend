@@ -2,9 +2,11 @@
 
 PS5: the Taiwan PlayStation Store, checked per game on a cadence. NS and NS2:
 Nintendo's Taiwan and Hong Kong listings (nintendo_official), read once a day
-for every game; the Taiwan pages give the Taiwan day, the matched eShop title
-ID the Hong Kong eShop link and price (nintendo_eshop), and that eShop page,
-read on a cadence (languages_due), the product's languages.
+for every game; the Taiwan pages give the Taiwan day, Nintendo Taiwan's site
+search (nintendo_taiwan_search) also the product's languages, the matched
+eShop title ID the Hong Kong eShop link and price (nintendo_eshop), and,
+without Taiwan's list, that eShop page, read on a cadence (languages_due), the
+product's languages.
 
 The store items IGDB itself links to a PS5 game are read on the Taiwan
 storefront (playstation.PlayStationStoreClient); an item must name the same
@@ -27,7 +29,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .languages import LANGUAGE_NAMES, support_entry
-from . import nintendo_eshop, nintendo_schedule, nintendo_taiwan
+from . import nintendo_eshop, nintendo_schedule, nintendo_taiwan, nintendo_taiwan_search
 from .playstation import (concept_id as sony_concept_id, official_url as playstation_url,
                           product_id as sony_product_id, taiwan_store_urls)
 
@@ -60,9 +62,12 @@ LANGUAGE_UPCOMING_DAYS, LANGUAGE_RELEASED_DAYS = 3, 7
 TWO_SCRIPTS_SINCE = date(2026, 11, 27)
 LANGUAGE_MAX_AGE = timedelta(days=30)
 LANGUAGE_FIELDS = ("nsuid", "checked_at", "supported_languages", "complete", "evidence_type", "official_title")
+# Nintendo Taiwan's own language list for a product, from its site search.
+TAIWAN_LANGUAGE_FIELDS = ("nsuid", "checked_at", "title", "supported_languages")
 _CHINESE = {"zh", "zh-Hant", "zh-Hans"}
 # The Taiwan pages that give a Switch or Switch 2 game's Taiwan day.
-SWITCH_SOURCES = {nintendo_taiwan.LIST_URL: {"on_sale", "upcoming"}, nintendo_schedule.TW_URL: {"schedule"}}
+SWITCH_SOURCES = {nintendo_taiwan.LIST_URL: {"on_sale", "upcoming"}, nintendo_schedule.TW_URL: {"schedule"},
+                  nintendo_taiwan_search.SEARCH_URL: {nintendo_taiwan_search.SECTION}}
 
 
 def _stamp(value):
@@ -255,12 +260,26 @@ def valid_switch_languages(value):
     return {key: deepcopy(value[key]) for key in LANGUAGE_FIELDS} if valid else None
 
 
+def valid_taiwan_languages(value):
+    """Nintendo Taiwan's language list for a product (nintendo_taiwan_search),
+    normalized; None when anything is off. The site names each Chinese script."""
+    if not isinstance(value, dict) or not _nsuid(value.get("nsuid")) or _stamp(value.get("checked_at")) is None:
+        return None
+    codes, title = value.get("supported_languages"), value.get("title")
+    if (not isinstance(title, str) or not 0 < len(title.strip()) <= 240 or not isinstance(codes, list)
+            or not 0 < len(codes) <= 40 or len(codes) != len(set(codes))
+            or any(not isinstance(code, str) or code not in LANGUAGE_NAMES or code == "zh" for code in codes)):
+        return None
+    return {key: deepcopy(value[key]) for key in TAIWAN_LANGUAGE_FIELDS}
+
+
 def _validated_switch(entry, now, platform="NS"):
     if not isinstance(entry, dict) or entry.get("outcome") not in NINTENDO_OUTCOMES or not _times(entry, now):
         return None
     result = {"outcome": entry["outcome"], "checked_at": entry.get("checked_at"),
               "attempted_at": entry["attempted_at"], "evidence": None, "confirmed_at": None,
-              "product": None, "price": None, "price_checked_at": None, "languages": None}
+              "product": None, "price": None, "price_checked_at": None, "languages": None,
+              "taiwan_languages": None}
     evidence, confirmed = valid_switch_evidence(entry.get("evidence")), _stamp(entry.get("confirmed_at"))
     # The Taiwan software list covers only Switch games.
     if (evidence and confirmed and confirmed <= now
@@ -276,6 +295,9 @@ def _validated_switch(entry, now, platform="NS"):
         languages = valid_switch_languages(entry.get("languages"))
         if languages and languages["nsuid"] == product["nsuid"] and _stamp(languages["checked_at"]) <= now:
             result["languages"] = languages
+        listed = valid_taiwan_languages(entry.get("taiwan_languages"))
+        if listed and listed["nsuid"] == product["nsuid"] and _stamp(listed["checked_at"]) <= now:
+            result["taiwan_languages"] = listed
     return result
 
 
@@ -301,6 +323,10 @@ def taiwan_release(evidence, confirmed_at, igdb_record=None, platform="PS5"):
     base = igdb_record or {}
     timestamp = base.get("source_timestamp")
     sony = platform == "PS5"
+    url = evidence["source_url"]
+    if not sony and url == nintendo_taiwan_search.SEARCH_URL:
+        # The site's search for the product's title shows its day.
+        url = nintendo_taiwan_search.page_url(evidence["title"])
     return {"date": evidence["date"], "platform": platform, "precision": "day", "region": "taiwan",
             "source": "official_registry", "date_basis": "taiwan_official_calendar_day",
             "source_date": base.get("source_date") if igdb_record else evidence["date"],
@@ -309,7 +335,7 @@ def taiwan_release(evidence, confirmed_at, igdb_record=None, platform="PS5"):
             "time_zone": "Asia/Taipei",
             "timestamp_taipei_date": base.get("timestamp_taipei_date") if igdb_record else None,
             "timezone_status": "taiwan_official_date", "taiwan_release_confirmed": True,
-            "official_source_url": evidence["source_url"],
+            "official_source_url": url,
             "official_source_name": SOURCE_NAME if sony else nintendo_taiwan.SOURCE_NAME,
             "official_verified_at": confirmed_at, "official_product_id": evidence["product_id"] if sony else None,
             "official_concept_id": evidence["concept_id"] if sony else None,
@@ -333,15 +359,49 @@ def _page_entry(read):
         "checked_at": read["checked_at"], "evidence_type": read["evidence_type"]}, product=False)
 
 
+def current_taiwan_languages(state, platform, checked_at):
+    """A platform's product language list from Nintendo Taiwan's site search
+    while it is at most LANGUAGE_MAX_AGE old; None otherwise."""
+    entry = (state or {}).get(platform) or {}
+    listed, product, now = entry.get("taiwan_languages"), entry.get("product"), _stamp(checked_at)
+    if not listed or not product or listed.get("nsuid") != product["nsuid"] or not now:
+        return None
+    checked = _stamp(listed["checked_at"])
+    return listed if checked and timedelta(0) <= now - checked <= LANGUAGE_MAX_AGE else None
+
+
+def full_taiwan_list(listed):
+    """Whether Nintendo Taiwan's list is the product's complete one. Its lists
+    name only the Chinese scripts for some games (寶可夢傳說 Z-A: 繁體中文 alone,
+    while its Hong Kong eShop page lists nine languages); a list that names
+    English and Japanese too has matched the eShop's complete list (2026-12-05)."""
+    return bool(listed) and {"en", "ja"} <= set(listed["supported_languages"])
+
+
+def _listed_entry(listed):
+    return support_entry({"supported_languages": listed["supported_languages"], "complete": full_taiwan_list(listed),
+        "region": "taiwan", "source": nintendo_taiwan.SOURCE_NAME,
+        "source_url": nintendo_taiwan_search.page_url(listed["title"]), "checked_at": listed["checked_at"],
+        "evidence_type": "official_product_languages"}, product=False)
+
+
 def apply_switch_languages(languages, state, checked_at):
     """NS/NS2 languages from Nintendo's own pages, after the reviewed lists.
 
-    The matched product's Hong Kong eShop page lists its languages (current_languages):
-    complete, with each Chinese script, from its 「對應語言」 row; from its JSON-LD
-    alone a partial list, with both scripts for two "zh" and otherwise only
-    "Chinese". Nintendo Taiwan's 對應中文 mark proves Chinese for a
-    Switch game, not which script. A reviewed complete list stays; a reviewed
-    partial one gives way only to a complete page list. Where the mark says
+    Nintendo Taiwan's site search lists each product's languages
+    (current_taiwan_languages), naming each Chinese script; complete when it
+    names English and Japanese too (full_taiwan_list), otherwise only what it
+    names. The matched product's Hong Kong eShop page lists its languages
+    (current_languages): complete, with each Chinese script, from its 「對應語言」
+    row; from its JSON-LD alone a partial list, with both scripts for two "zh"
+    and otherwise only "Chinese". Nintendo Taiwan's 對應中文 mark proves Chinese
+    for a Switch game, not which script.
+
+    A reviewed complete list stays. Then Taiwan's complete list, then the
+    page's complete list; a reviewed partial list gives way only to those.
+    Then Taiwan's partial list, then the page's partial list, then the mark.
+    A Taiwan list without Chinese gives way where another official source says
+    Chinese (the mark, the page or a reviewed list). Where the mark says
     Chinese and the page lists none, only the mark's Chinese stands; where both
     prove only Chinese, Taiwan's comes first. Returns the platforms changed.
     """
@@ -351,13 +411,20 @@ def apply_switch_languages(languages, state, checked_at):
         existing = languages.get(code)
         if existing is None or existing.get("complete"):
             continue
+        listed = current_taiwan_languages(state, code, checked_at)
         page = current_languages(state, code, checked_at)
         codes = set(page["supported_languages"]) if page else set()
         marked = code == "NS" and bool(taiwan) and taiwan["chinese"]
-        if page and page["complete"] and (codes & _CHINESE or not marked):
+        elsewhere = marked or bool(codes & _CHINESE) or (existing.get("languages") or {}).get("chinese") is True
+        usable = bool(listed) and (bool(set(listed["supported_languages"]) & _CHINESE) or not elsewhere)
+        if usable and full_taiwan_list(listed):
+            entry = _listed_entry(listed)
+        elif page and page["complete"] and (codes & _CHINESE or not marked):
             entry = _page_entry(page)
         elif existing.get("status") != "unknown":
             continue
+        elif usable:
+            entry = _listed_entry(listed)
         elif page and (codes & {"zh-Hant", "zh-Hans"} or not marked):
             entry = _page_entry(page)
         elif marked:
@@ -488,7 +555,9 @@ def merge_nintendo(state, game, platform, read, product, checked_at):
     confirmed on or after the release day (the pages later leave games out); a
     page that could not be read keeps it. A matched eShop product replaces the
     stored one; without a match the stored product stays, as the schedules
-    drop past months.
+    drop past months. Nintendo Taiwan's language list for the product is
+    replaced when the site search was read today and the product matched (by
+    nothing when the search does not list it); otherwise it stays with its product.
     """
     previous = (state or {}).get(platform) or {}
     if read.get("status") != "ok":
@@ -521,12 +590,18 @@ def merge_nintendo(state, game, platform, read, product, checked_at):
         if not previous and not kept and not bound:
             return deepcopy(state) if state else None
         same = bound and previous.get("product") and previous["product"].get("nsuid") == bound["nsuid"]
+        listed = deepcopy(previous.get("taiwan_languages")) if same else None
+        if product and product.get("nsuid") and nintendo_taiwan_search.SEARCH_URL in read["taiwan"]:
+            found = product.get("languages")
+            listed = valid_taiwan_languages({"nsuid": product["nsuid"], "checked_at": checked_at,
+                                             **found}) if isinstance(found, dict) else None
         result = {"outcome": "confirmed" if adopted else "unconfirmed",
                   "checked_at": checked_at if read["taiwan"] else previous.get("checked_at"),
                   "attempted_at": checked_at, "evidence": kept, "confirmed_at": confirmed, "product": bound,
                   "price": deepcopy(previous.get("price")) if same else None,
                   "price_checked_at": previous.get("price_checked_at") if same else None,
-                  "languages": deepcopy(previous.get("languages")) if same else None}
+                  "languages": deepcopy(previous.get("languages")) if same else None,
+                  "taiwan_languages": listed}
     return {**(deepcopy(state) if state else {}), "igdb_id": game["id"], "name_en": game["name"].strip(), platform: result}
 
 
@@ -598,7 +673,8 @@ def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at
     language_read: this run's product page reads for languages.
     """
     platforms = {code: {"game_count": 0, "matched_count": 0, "taiwan_date_count": 0, "eshop_link_count": 0,
-                        "price_count": 0, "eshop_language_count": 0} for code in NINTENDO_PLATFORMS}
+                        "price_count": 0, "eshop_language_count": 0, "taiwan_language_count": 0}
+                 for code in NINTENDO_PLATFORMS}
     for days in games.values():
         for code in days:
             platforms[code]["game_count"] += 1
@@ -618,8 +694,12 @@ def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at
                 platforms[code]["eshop_link_count"] += 1
             if (row.get("platform_prices") or {}).get(code):
                 platforms[code]["price_count"] += 1
-            if ((row.get("platform_language_support") or {}).get(code) or {}).get("source") == nintendo_eshop.SOURCE_NAME:
+            support = (row.get("platform_language_support") or {}).get(code) or {}
+            if support.get("source") == nintendo_eshop.SOURCE_NAME:
                 platforms[code]["eshop_language_count"] += 1
+            if (support.get("source") == nintendo_taiwan.SOURCE_NAME
+                    and support.get("evidence_type") == "official_product_languages"):
+                platforms[code]["taiwan_language_count"] += 1
     return {"schema_version": 1, "provider": "Nintendo", "checked_at": checked_at,
             "pages": {url: {"status": read.get("status"), "entry_count": len(read.get("entries") or [])}
                       for url, read in reads.items()},

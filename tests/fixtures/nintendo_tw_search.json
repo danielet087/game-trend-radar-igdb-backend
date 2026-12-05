@@ -1,0 +1,292 @@
+{
+ "items": [
+  {
+   "sys": {
+    "id": "208"
+   },
+   "region": "taiwan",
+   "title": "像素英雄大混戰 Plus",
+   "nsuid": "70010000107173",
+   "releaseDate": "2026-11-30T00:00:00Z",
+   "releaseDatePackage": "",
+   "releaseDateDownload": "2026-11-30T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": "",
+   "softCode": "bq4fa",
+   "hardwareCategory": "Nintendo Switch",
+   "category": [
+    "下載版"
+   ],
+   "highlightGame": "",
+   "pageLink": "リンクなし",
+   "pageLinkCustom": "",
+   "publisher": "oneoreight",
+   "developer": "",
+   "rating": "12（taiwan）",
+   "supportedLanguages": [
+    "English",
+    "Japanese",
+    "Simplified Chinese",
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "374"
+   },
+   "region": "taiwan",
+   "title": "暗喻幻想：ReFantazio（Metaphor: ReFantazio）",
+   "nsuid": "70010000105918",
+   "releaseDate": "2026-11-12T00:00:00Z",
+   "releaseDatePackage": "",
+   "releaseDateDownload": "2026-11-12T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": "",
+   "softCode": "abc2a",
+   "hardwareCategory": "Nintendo Switch 2",
+   "category": [
+    "下載版"
+   ],
+   "highlightGame": "",
+   "pageLink": "リンクなし",
+   "pageLinkCustom": "",
+   "publisher": "SEGA",
+   "developer": "",
+   "rating": "15（taiwan）",
+   "supportedLanguages": [
+    "English",
+    "French",
+    "German",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Portuguese",
+    "Russian",
+    "Simplified Chinese",
+    "Spanish",
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "494"
+   },
+   "region": "taiwan",
+   "title": "薩爾達傳說 時之笛",
+   "nsuid": "70010000130795",
+   "releaseDate": "2026-11-05T00:00:00Z",
+   "releaseDatePackage": "2026-11-05T00:00:00Z",
+   "releaseDateDownload": "2026-11-05T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": [
+    "YES"
+   ],
+   "softCode": "aa9ja",
+   "hardwareCategory": "Nintendo Switch 2",
+   "category": [
+    "盒裝版",
+    "下載版"
+   ],
+   "highlightGame": "",
+   "pageLink": "URLを指定する",
+   "pageLinkCustom": "/tw/games/switch2/aa9ja/index.html",
+   "publisher": "Nintendo",
+   "developer": "",
+   "rating": "12（taiwan）",
+   "supportedLanguages": [
+    "French",
+    "Italian",
+    "Portuguese",
+    "German",
+    "Dutch",
+    "Spanish",
+    "Korean",
+    "Japanese",
+    "English",
+    "Russian",
+    "Traditional Chinese",
+    "Simplified Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "526"
+   },
+   "region": "taiwan",
+   "title": "寶可夢傳說 Z-A",
+   "nsuid": "70010000094237",
+   "releaseDate": "2025-10-31T00:00:00Z",
+   "releaseDatePackage": "2025-10-16T00:00:00Z",
+   "releaseDateDownload": "2025-10-16T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": [
+    "YES"
+   ],
+   "softCode": "alzla",
+   "hardwareCategory": "Nintendo Switch",
+   "category": [
+    "盒裝版",
+    "下載版"
+   ],
+   "highlightGame": "YES",
+   "pageLink": "URLを指定する",
+   "pageLinkCustom": "https://www.pokemon.co.jp/ex/legends_z-a/tc/",
+   "publisher": "Nintendo",
+   "developer": "",
+   "rating": "6（taiwan）",
+   "supportedLanguages": [
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "620"
+   },
+   "region": "taiwan",
+   "title": "寶可夢傳說 Z-A Nintendo Switch 2 Edition",
+   "nsuid": "70010000099368",
+   "releaseDate": "2025-10-16T00:00:00Z",
+   "releaseDatePackage": "2025-10-16T00:00:00Z",
+   "releaseDateDownload": "2025-10-16T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": [
+    "YES"
+   ],
+   "softCode": "alzla",
+   "hardwareCategory": "Nintendo Switch 2 Edition",
+   "category": [
+    "盒裝版",
+    "下載版"
+   ],
+   "highlightGame": "",
+   "pageLink": "URLを指定する",
+   "pageLinkCustom": "https://www.pokemon.co.jp/ex/legends_z-a/tc/",
+   "publisher": "Nintendo",
+   "developer": "",
+   "rating": "6（taiwan）",
+   "supportedLanguages": [
+    "English",
+    "French",
+    "German",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Simplified Chinese",
+    "Spanish",
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "348"
+   },
+   "region": "taiwan",
+   "title": "闇影詩章‧霸者之戰",
+   "nsuid": "70010000033105",
+   "releaseDate": "2025-09-09T00:00:00Z",
+   "releaseDatePackage": "",
+   "releaseDateDownload": "2025-09-09T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": "",
+   "softCode": "arj2b",
+   "hardwareCategory": "Nintendo Switch",
+   "category": [
+    "體驗版"
+   ],
+   "highlightGame": "",
+   "pageLink": "リンクなし",
+   "pageLinkCustom": "",
+   "publisher": "SEGA",
+   "developer": "",
+   "rating": "12（taiwan）",
+   "supportedLanguages": [
+    "Simplified Chinese",
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "4"
+   },
+   "region": "taiwan",
+   "title": "鬧鬼爪子 (Haunted Paws)",
+   "nsuid": "70010000133760",
+   "releaseDate": "2027-05-31T00:00:00Z",
+   "releaseDatePackage": "",
+   "releaseDateDownload": "",
+   "releaseDateUndecided": "TBD_YYYY_MM",
+   "nintendoSoft": "",
+   "softCode": "acwva",
+   "hardwareCategory": "Nintendo Switch 2",
+   "category": [
+    "下載版",
+    "體驗版"
+   ],
+   "highlightGame": "",
+   "pageLink": "リンクなし",
+   "pageLinkCustom": "",
+   "publisher": "LazyFlock",
+   "developer": "",
+   "rating": "12（taiwan）",
+   "supportedLanguages": [
+    "English",
+    "French",
+    "German",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Portuguese",
+    "Russian",
+    "Simplified Chinese",
+    "Spanish",
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  },
+  {
+   "sys": {
+    "id": "753"
+   },
+   "region": "taiwan",
+   "title": "迪士尼奇幻島：米奇與好朋友大冒險 ",
+   "nsuid": "70010000058466",
+   "releaseDate": "2023-07-28T17:00:00Z",
+   "releaseDatePackage": "2023-07-28T00:00:00Z",
+   "releaseDateDownload": "2023-07-28T00:00:00Z",
+   "releaseDateUndecided": "",
+   "nintendoSoft": "",
+   "softCode": "BADYA",
+   "hardwareCategory": "Nintendo Switch",
+   "category": [
+    "盒裝版",
+    "下載版"
+   ],
+   "highlightGame": "YES",
+   "pageLink": "リンクなし",
+   "pageLinkCustom": "",
+   "publisher": "Disney Electronic Content",
+   "developer": "",
+   "rating": "6（taiwan）",
+   "supportedLanguages": [
+    "English",
+    "French",
+    "German",
+    "Italian",
+    "Japanese",
+    "Korean",
+    "Simplified Chinese",
+    "Spanish",
+    "Traditional Chinese"
+   ],
+   "softwarePortal": ""
+  }
+ ],
+ "total": 8,
+ "more": false
+}
