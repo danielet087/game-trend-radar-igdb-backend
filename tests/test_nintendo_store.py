@@ -290,13 +290,24 @@ class Japan:
         return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
 
 
-def japan_item(title, day, nsuid="70010000999999", code="ABC2A", lang=None):
+def japan_item(title, day, nsuid="70010000999999", code="ABC2A", lang=None, **counts):
     year, month, date_ = (int(part) for part in day.split("-"))
     return {"title": title, "hard": "05_BEE", "sform": "BEE_DL", "sctg": "dl_soft", "sdate": f"{year}.{month}.{date_}",
-            "dsdate": day + " 00:00:00", "nsuid": nsuid, "icode": code, **({"lang": lang} if lang else {})}
+            "dsdate": day + " 00:00:00", "nsuid": nsuid, "icode": code, **({"lang": lang} if lang else {}), **counts}
 
 
 JAPAN_URL = "https://store-jp.nintendo.com/item/software/D70010000999999"
+
+
+def test_a_switch_versions_play_mode_follows_its_japan_eshop_player_counts():
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-19", player=["1"], nplayer=["1~4"])]})
+    (master, public, status), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"))
+    games = {row["igdb_id"]: row for row in public["games"]}
+    assert games[1001]["platform_play_modes"] == {"NS2": {
+        "status": "multiplayer", "local_players": 1, "wireless_players": None, "online_players": 4,
+        "source": "Nintendo 日本 eShop", "source_url": JAPAN_URL, "checked_at": games[1001]["checked_at"]}}
+    assert master["games"]["igdb:1001"][J.FIELD]["NS2"]["product"]["players"] == {"local": 1, "wireless": None, "online": 4}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
 
 
 def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
@@ -308,7 +319,8 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
         "2026-11-19", "japan", JAPAN_URL, "2026-11-11")
     assert games[1002]["releases"][0]["region"] == "worldwide"  # Not on Nintendo Japan: IGDB's day.
     assert master["games"]["igdb:1001"][J.FIELD]["NS2"]["product"] == {
-        "title": "Metaphor: ReFantazio", "date": "2026-11-19", "nsuid": "70010000999999", "code": "ABC2A", "lang": []}
+        "title": "Metaphor: ReFantazio", "date": "2026-11-19", "nsuid": "70010000999999", "code": "ABC2A", "lang": [],
+        "players": None}
     assert J.FIELD not in games[1001]
     assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
     assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
