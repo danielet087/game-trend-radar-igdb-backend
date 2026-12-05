@@ -1,13 +1,17 @@
 """Nintendo's own Taiwan and Hong Kong listings, matched to NS and NS2 games.
 
-Three pages are read once a day: Nintendo Taiwan's Switch software list
-(nintendo_taiwan), and the Taiwan and Hong Kong release schedules
-(nintendo_schedule), which also list Switch 2 games. Entries for one eShop
-title ID are one product. A product belongs to a game's platform only by an
-exact title (the game's IGDB name or an alias, or its Chinese name; "中文
+Read once a day: Nintendo Taiwan's Switch software list (nintendo_taiwan),
+the Taiwan and Hong Kong release schedules (nintendo_schedule), which also list
+Switch 2 games, and, since 2026-12-05, Nintendo Taiwan's data on every product
+behind its site search (nintendo_taiwan_search), also the download-only games
+the other pages leave out, with each product's languages. Entries for one
+eShop title ID are one product. A product belongs to a game's platform only by
+an exact title (the game's IGDB name or an alias, or its Chinese name; "中文
 (English)" and "中文／English" match either part), on that hardware, claimed by
 no other game and, when both have a day, within 60 days of IGDB's or of
 Nintendo Japan's (nintendo_japan): an Asian release often keeps Japan's day.
+Products far from those days drop out first, so an older product with the
+same title does not hide the game's own.
 
 Only the Taiwan pages give Taiwan days. The product's title ID then names its
 Hong Kong eShop page (the shop link, its Chinese description) and its price
@@ -21,10 +25,12 @@ import re
 
 from .nintendo_eshop import title_url
 from .nintendo_taiwan import LIST_URL as TW_LIST_URL, game_keys, normalize, title_keys as _pair_keys
+from .nintendo_taiwan_search import SEARCH_URL
 from .nintendo_schedule import HK_URL, TW_URL, SOURCE_NAMES
 
 MAX_DAYS_FROM_IGDB = 60
-TAIWAN_SOURCES = (TW_LIST_URL, TW_URL)
+# The Taiwan pages, in the order their titles come first.
+TAIWAN_SOURCES = (TW_LIST_URL, TW_URL, SEARCH_URL)
 _SLASH_PAIR = re.compile(r"(.+?)\s*[／/]\s*(.+)")
 _HAN = re.compile(r"[㐀-䶿一-鿿]")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺ]")
@@ -107,7 +113,8 @@ def products(sources):
 
     sources: {page URL: entries}, where entries have platform (NS/NS2), title,
     date (or None) and nsuid (or None). A title-only entry joins the one product
-    of that platform with the same title, if there is exactly one.
+    of that platform with the same title, if there is exactly one. The site
+    search's entry gives the product's languages (its title goes with them).
     """
     rows, loose = {}, []
     for url, entries in sources.items():
@@ -136,14 +143,18 @@ def products(sources):
         first = min(taiwan, key=lambda item: (item[1]["date"], TAIWAN_SOURCES.index(item[0]))) if taiwan else None
         days = sorted({entry["date"] for _, entry in row["entries"] if entry.get("date")})
         titles = list(dict.fromkeys(entry["title"] for _, entry in row["entries"]))
-        tw_title = next((entry["title"] for url, entry in row["entries"] if url in TAIWAN_SOURCES), None)
+        taiwan_titles = sorted(((url, entry) for url, entry in row["entries"] if url in TAIWAN_SOURCES),
+                               key=lambda item: TAIWAN_SOURCES.index(item[0]))
+        tw_title = taiwan_titles[0][1]["title"] if taiwan_titles else None
         hk_title = next((entry["title"] for url, entry in row["entries"] if url == HK_URL), None)
+        listed = next((entry for url, entry in row["entries"] if url == SEARCH_URL and entry.get("languages")), None)
         result.append({
             "platform": row["platform"], "nsuid": row["nsuid"], "titles": titles,
             "keys": set().union(*(title_keys(title) for title in titles)),
             "taiwan": {"source_url": first[0], "title": first[1]["title"], "date": first[1]["date"],
                        "chinese": any(entry.get("chinese") is True for url, entry in row["entries"] if url == TW_LIST_URL),
                        "section": first[1].get("section", "schedule")} if first else None,
+            "languages": {"title": listed["title"], "supported_languages": list(listed["languages"])} if listed else None,
             "days": days, "tw_title": tw_title, "hk_title": hk_title,
             "sources": sorted({url for url, _ in row["entries"]})})
     return result
@@ -153,7 +164,8 @@ def match(rows, games):
     """Each game's single product per platform: {key: {platform: product}}.
 
     games: {key: (raw, row, {platform: a day, the days to be near (IGDB's,
-    Nintendo Japan's), or None})}. Ambiguity on either side matches nothing.
+    Nintendo Japan's), or None})}. Products far from those days drop out
+    first; ambiguity among the rest, on either side, matches nothing.
     """
     claims = {}
     for key, (raw, row, days) in games.items():
@@ -161,15 +173,14 @@ def match(rows, games):
         if not names:
             continue
         for platform, anchors in days.items():
-            found = [product for product in rows if product["platform"] == platform and product["keys"] & names]
+            anchors = (anchors,) if isinstance(anchors, date) else tuple(anchors or ())
+            found = [product for product in rows if product["platform"] == platform and product["keys"] & names
+                     and not (anchors and product["days"] and min(
+                         abs((date.fromisoformat(day) - anchor).days)
+                         for day in product["days"] for anchor in anchors) > MAX_DAYS_FROM_IGDB)]
             if len(found) != 1:
                 continue
             product = found[0]
-            anchors = (anchors,) if isinstance(anchors, date) else tuple(anchors or ())
-            if anchors and product["days"] and min(
-                    abs((date.fromisoformat(day) - anchor).days)
-                    for day in product["days"] for anchor in anchors) > MAX_DAYS_FROM_IGDB:
-                continue
             claims.setdefault(id(product), []).append((key, platform, product))
     result = {}
     for claimed in claims.values():

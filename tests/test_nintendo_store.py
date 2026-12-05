@@ -1,10 +1,11 @@
 from copy import deepcopy
 from datetime import date, datetime, timezone
+import json
 from pathlib import Path
 
 import pytest
 
-from nintendo_backend import nintendo_japan as J, official_store as S
+from nintendo_backend import nintendo_japan as J, nintendo_taiwan_search as Q, official_store as S
 from nintendo_backend.catalog import normalize_game
 from nintendo_backend.collect import collect
 from nintendo_backend.nintendo_schedule import HK_URL, TW_URL, parse_schedule
@@ -146,8 +147,10 @@ class API:
 
 
 def api(games=None):
-    rows = [{"id": 1, "game": 1001, "platform": 508}, {"id": 2, "game": 1002, "platform": 508}]
-    return API([{"count": 2}, rows, {"count": 2}, games or [metaphor(), ocarina()]])
+    games = games or [metaphor(), ocarina()]
+    rows = [{"id": index, "game": game["id"], "platform": game["platforms"][0]["id"]}
+            for index, game in enumerate(games, 1)]
+    return API([{"count": len(rows)}, rows, {"count": len(rows)}, games])
 
 
 class Schedules:
@@ -193,7 +196,7 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None):
+              games=None, search=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -202,7 +205,7 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    nintendo_price_client=prices or Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}),
                    official_description_client=descriptions,
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
-                   nintendo_japan_client=japan), pages
+                   nintendo_japan_client=japan, nintendo_search_client=search), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -231,7 +234,8 @@ def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every
     summary = status["nintendo_official"]
     assert summary["pages"][TW_URL] == {"status": "ok", "entry_count": 7}
     assert summary["platforms"]["NS2"] == {"game_count": 2, "matched_count": 2, "taiwan_date_count": 2,
-                                           "eshop_link_count": 2, "price_count": 2, "eshop_language_count": 1}
+                                           "eshop_link_count": 2, "price_count": 2, "eshop_language_count": 1,
+                                           "taiwan_language_count": 0}
     assert summary["languages"] == {"due_count": 2, "request_count": 2, "outcomes": {"ok": 1, "unavailable": 1}}
     assert summary["official_name_count"] == 1 and summary["price"]["product_count"] == 2
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
@@ -361,3 +365,69 @@ def test_an_unanswered_search_keeps_the_stored_day_and_is_repeated_the_next_day(
     assert kept["NS2"] == stored["NS2"]
     assert next(row for row in public["games"] if row["igdb_id"] == 1001)["releases"][0]["date"] == "2026-11-19"
     assert status["nintendo_japan"]["outcomes"] == {"unavailable": 1}
+
+
+SEARCH_ITEMS = json.loads((FIXTURES / "nintendo_tw_search.json").read_text(encoding="utf-8"))["items"]
+PIXEL = "70010000107173"
+PIXEL_PAGE = Q.page_url("像素英雄大混戰 Plus")
+
+
+class Search:
+    """Nintendo Taiwan's site search, every page read (or none)."""
+    def __init__(self, status="ok"):
+        self.status, self.request_count = status, 0
+
+    def fetch(self):
+        self.request_count += 1
+        return {"status": self.status, "entries": Q.parse_items(SEARCH_ITEMS) if self.status == "ok" else None}
+
+
+def pixel(**changes):
+    row = {"id": 1003, "name": "PixelHeroScramble Plus", "hypes": 40, "category": 0, "summary": "A tower defense.",
+           "platforms": [{"id": 130}],
+           "game_localizations": [{"name": "像素英雄大混戰 Plus", "region": {"identifier": "zh-TW"}}],
+           "release_dates": [{"id": 13, "platform": {"id": 130}, "category": 0, "date": stamp("2026-11-29"), "region": 8}]}
+    row.update(changes)
+    return row
+
+
+def test_the_site_search_gives_a_download_only_game_its_taiwan_day_languages_and_shop():
+    games = [metaphor(), ocarina(), pixel()]
+    (master, public, status), pages = collected(games=games, search=Search())
+    rows = {row["igdb_id"]: row for row in public["games"]}
+    hero = rows[1003]
+    [release] = hero["releases"]
+    assert (release["date"], release["region"], release["official_source_name"], release["official_source_url"]) == (
+        "2026-11-30", "taiwan", "任天堂台灣官網", PIXEL_PAGE)
+    assert release["source_date"] == "2026-11-29" and hero["platform_urls"] == {"NS": f"https://ec.nintendo.com/HK/zh/titles/{PIXEL}"}
+    languages = hero["platform_language_support"]["NS"]
+    assert (languages["status"], languages["region"], languages["source"], languages["source_url"]) == (
+        "confirmed", "taiwan", "任天堂台灣官網", PIXEL_PAGE)
+    assert languages["languages"] == {"tchinese": True, "schinese": True, "english": True, "chinese": True}
+    # The schedules' games keep the schedule's day; Taiwan's full lists come before the eShop pages,
+    # which are then not read for languages (Zelda's still is, once, for its description).
+    meta, zelda = rows[1001], rows[1002]
+    assert meta["releases"][0]["official_source_url"] == TW_URL
+    assert meta["platform_language_support"]["NS2"]["region"] == "taiwan"
+    assert zelda["platform_language_support"]["NS2"]["complete"] is True
+    assert zelda["short_description_source"] == "official_zh_tw" and pages.calls.count(OCARINA_URL) == 1
+    summary = status["nintendo_official"]
+    assert summary["languages"]["due_count"] == 0
+    assert summary["pages"][Q.SEARCH_URL] == {"status": "ok", "entry_count": 7}
+    assert summary["platforms"]["NS"]["taiwan_language_count"] == 1
+    assert summary["platforms"]["NS2"]["taiwan_language_count"] == 2
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    for forge in (lambda m, p: m[S.FIELD]["NS"]["taiwan_languages"].update(supported_languages=["en"]),
+                  lambda m, p: p["platform_language_support"]["NS"]["languages"].update(schinese=False),
+                  lambda m, p: p["releases"][0].update(official_source_url=Q.page_url("別的遊戲"))):
+        bundle = deepcopy((master, public, status))
+        forge(bundle[0]["games"]["igdb:1003"], next(row for row in bundle[1]["games"] if row["igdb_id"] == 1003))
+        with pytest.raises(PublishError):
+            validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+    # The next day without the search: its day and list stay.
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    (_, public, status), _ = collected(previous=master, checked_at=later, start=day, games=games,
+                                       search=Search("unavailable"))
+    hero = next(row for row in public["games"] if row["igdb_id"] == 1003)
+    assert hero["releases"][0]["date"] == "2026-11-30" and hero["platform_language_support"]["NS"]["checked_at"] == CHECKED
+    assert status["nintendo_official"]["pages"][Q.SEARCH_URL]["status"] == "unavailable"

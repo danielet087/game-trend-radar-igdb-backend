@@ -3,6 +3,7 @@ from datetime import date
 from nintendo_backend import nintendo_official as O
 from nintendo_backend.nintendo_schedule import HK_URL, TW_URL
 from nintendo_backend.nintendo_taiwan import LIST_URL
+from nintendo_backend.nintendo_taiwan_search import SEARCH_URL
 
 
 def schedule(title="暗喻幻想：ReFantazio（Metaphor: ReFantazio）", day="2026-11-12", platform="NS2",
@@ -79,6 +80,38 @@ def test_match_needs_one_product_one_game_the_platform_and_a_nearby_day():
     # An undated product still matches by title.
     undated = O.products({TW_URL: [schedule(day=None)]})
     assert O.match(undated, games)["igdb:1"]["NS2"]["taiwan"] is None
+
+
+def searched(title="暗喻幻想：ReFantazio（Metaphor: ReFantazio）", day="2026-11-12", platform="NS2",
+             nsuid="70010000105918", languages=("en", "ja", "zh-Hans", "zh-Hant"), **changes):
+    return {"platform": platform, "title": title, "date": day, "nsuid": nsuid, "publisher": "SEGA",
+            "section": "search", "chinese": False, "languages": list(languages) if languages else None, **changes}
+
+
+def test_the_site_search_joins_the_product_and_gives_its_languages():
+    [joined] = O.products({TW_URL: [schedule()], SEARCH_URL: [searched(title="Metaphor: ReFantazio")]})
+    # The same day: the schedule comes first, its title too; the search gives the languages.
+    assert joined["taiwan"]["source_url"] == TW_URL and joined["tw_title"] == schedule()["title"]
+    assert joined["languages"] == {"title": "Metaphor: ReFantazio", "supported_languages": ["en", "ja", "zh-Hans", "zh-Hant"]}
+    assert joined["sources"] == sorted([TW_URL, SEARCH_URL])
+    # A game only the search lists: its day and title come from it.
+    [alone] = O.products({SEARCH_URL: [searched(title="像素英雄大混戰 Plus", day="2026-11-30", platform="NS",
+                                                nsuid="70010000107173")]})
+    assert alone["taiwan"] == {"source_url": SEARCH_URL, "title": "像素英雄大混戰 Plus", "date": "2026-11-30",
+                               "chinese": False, "section": "search"}
+    assert alone["tw_title"] == "像素英雄大混戰 Plus"
+    # Without a list (a name it does not know) the product has no languages.
+    [unlisted] = O.products({SEARCH_URL: [searched(languages=None)]})
+    assert unlisted["languages"] is None
+
+
+def test_an_older_product_with_the_same_title_does_not_hide_the_games_own():
+    rows = O.products({SEARCH_URL: [searched(title="Tetris", nsuid="70010000000001", day="2019-05-01"),
+                                    searched(title="Tetris", nsuid="70010000000002", day="2026-11-20")]})
+    games = {"igdb:1": (game("Tetris"), {}, {"NS2": date(2026, 11, 20)})}
+    assert O.match(rows, games)["igdb:1"]["NS2"]["nsuid"] == "70010000000002"
+    # Without a day to go by, two products with the title are still one too many.
+    assert O.match(rows, {"igdb:1": (game("Tetris"), {}, {"NS2": None})}) == {}
 
 
 def product(**changes):

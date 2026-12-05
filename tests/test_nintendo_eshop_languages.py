@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nintendo_backend import nintendo_taiwan, official_store as S
+from nintendo_backend import nintendo_taiwan, nintendo_taiwan_search, official_store as S
 from nintendo_backend.catalog import normalize_game
 from nintendo_backend.official_descriptions import OfficialDescriptionClient, parse_languages
 
@@ -290,3 +290,86 @@ def test_a_read_replaces_the_list_only_when_the_page_answered_and_stays_with_its
     assert moved["NS"]["languages"] is None
     unread = S.merge_nintendo(found, raw, "NS", {"status": "unavailable", "taiwan": set()}, None, CHECKED)
     assert unread["NS"]["languages"] == read()
+
+
+def listed(codes=("en", "ja", "zh-Hans", "zh-Hant"), checked=CHECKED, nsuid=SAKURA, title="夢幻櫻樓閣"):
+    return {"nsuid": nsuid, "checked_at": checked, "title": title, "supported_languages": list(codes)}
+
+
+def with_list(store, taiwan, platform="NS"):
+    store[platform]["taiwan_languages"] = taiwan
+    return store
+
+
+TAIWAN_URL = nintendo_taiwan_search.page_url("夢幻櫻樓閣")
+
+
+def test_taiwan_s_full_list_comes_first_and_a_partial_one_after_a_complete_page():
+    found = support(with_list(state(read()), listed()))
+    assert found == {"status": "confirmed", "region": "taiwan",
+                     "languages": {"tchinese": True, "schinese": True, "english": True, "chinese": True},
+                     "supported_languages": [{"code": "en", "name": "英文"}, {"code": "ja", "name": "日文"},
+                                             {"code": "zh-Hans", "name": "簡體中文"}, {"code": "zh-Hant", "name": "繁體中文"}],
+                     "complete": True, "source": "任天堂台灣官網", "source_url": TAIWAN_URL, "checked_at": CHECKED,
+                     "evidence_type": "official_product_languages"}
+    # A list without English and Japanese is only what it names: the page's complete list comes first.
+    partial = listed(("zh-Hant",))
+    assert support(with_list(state(read()), partial))["region"] == "hong_kong"
+    alone = support(with_list(state(), partial))
+    assert (alone["status"], alone["region"], alone["complete"]) == ("partial", "taiwan", False)
+    assert alone["languages"] == {"tchinese": True, "schinese": None, "english": None, "chinese": True}
+    # A full list without Chinese says no Chinese...
+    none = support(with_list(state(), listed(("en", "ja"))))
+    assert none["languages"] == {"tchinese": False, "schinese": False, "english": True, "chinese": False}
+    # ... unless another official source says Chinese: Taiwan's mark or the page.
+    marked = support(with_list(state(marked=True), listed(("en", "ja"))))
+    assert (marked["region"], marked["languages"]["chinese"], marked["evidence_type"]) == (
+        "taiwan", True, "official_chinese_unspecified")
+    page = support(with_list(state(read()), listed(("en", "ja"))))
+    assert (page["region"], page["languages"]["tchinese"]) == ("hong_kong", True)
+    # Switch 2 the same way.
+    assert support(with_list(state(platform="NS2"), listed(), platform="NS2"), platform=508)["region"] == "taiwan"
+
+
+def test_an_old_or_another_product_s_taiwan_list_is_not_shown():
+    assert support(with_list(state(), listed()), checked="2026-12-26T00:30:01Z")["status"] == "unknown"
+    assert support(with_list(state(), listed()), checked="2026-12-26T00:30:00Z")["region"] == "taiwan"
+    assert support(with_list(state(), listed(nsuid=REVOLT)))["status"] == "unknown"
+    assert support(with_list(state(), listed(checked="2026-11-26T00:30:01Z")))["status"] == "unknown"
+
+
+@pytest.mark.parametrize("changes", [
+    {"supported_languages": []}, {"supported_languages": ["zh"]}, {"supported_languages": ["en", "en"]},
+    {"supported_languages": ["jp"]}, {"supported_languages": "en"}, {"title": ""}, {"title": None},
+    {"nsuid": "7001"}, {"checked_at": "2026-11-26"},
+])
+def test_a_stored_taiwan_list_that_does_not_hold_up_is_dropped(changes):
+    assert S.valid_taiwan_languages({**listed(), **changes}) is None
+    store = with_list(state(), {**listed(), **changes})
+    assert S.validated_state(sakura_game(), store, CHECKED, ("NS",))["NS"]["taiwan_languages"] is None
+
+
+def test_today_s_search_replaces_the_list_and_it_stays_with_its_product():
+    from nintendo_backend import nintendo_official as O
+    raw, search = sakura_game(), nintendo_taiwan_search.SEARCH_URL
+    entry = {"platform": "NS", "title": "夢幻櫻樓閣", "date": "2026-12-03", "nsuid": SAKURA, "section": "search",
+             "chinese": False, "languages": ["en", "ja", "zh-Hans", "zh-Hant"]}
+    searched = {"status": "ok", "taiwan": {search}}
+    [found] = O.products({search: [entry]})
+    first = S.merge_nintendo(None, raw, "NS", searched, found, CHECKED)
+    assert first["NS"]["taiwan_languages"] == listed()
+    assert first["NS"]["evidence"]["source_url"] == search  # The search's day too.
+    later = "2026-11-27T00:30:00Z"
+    # Read again without a list: none. The search not read, or the product not matched today: it stays.
+    [bare] = O.products({search: [{**entry, "languages": None}]})
+    assert S.merge_nintendo(first, raw, "NS", searched, bare, later)["NS"]["taiwan_languages"] is None
+    kept = first["NS"]["taiwan_languages"]
+    other_pages = {"status": "ok", "taiwan": {nintendo_taiwan.LIST_URL}}
+    assert S.merge_nintendo(first, raw, "NS", other_pages, found, later)["NS"]["taiwan_languages"] == kept
+    assert S.merge_nintendo(first, raw, "NS", searched, None, later)["NS"]["taiwan_languages"] == kept
+    unread = {"status": "unavailable", "taiwan": set()}
+    assert S.merge_nintendo(first, raw, "NS", unread, None, later)["NS"]["taiwan_languages"] == kept
+    # Another product: its own list.
+    [other] = O.products({search: [{**entry, "nsuid": REVOLT, "languages": ["en"]}]})
+    moved = S.merge_nintendo(first, raw, "NS", searched, other, later)["NS"]
+    assert moved["taiwan_languages"] == listed(("en",), checked=later, nsuid=REVOLT)

@@ -22,6 +22,7 @@ from .nintendo_eshop import NintendoPriceClient
 from .nintendo_japan import NintendoJapanClient
 from .nintendo_schedule import HK_URL as HK_SCHEDULE_URL, NintendoScheduleClient, TW_URL as TW_SCHEDULE_URL
 from .nintendo_taiwan import LIST_URL as TW_LIST_URL, NintendoTaiwanClient
+from .nintendo_taiwan_search import NintendoTaiwanSearchClient, SEARCH_URL as TW_SEARCH_URL
 from .persistence import decode_master
 from .descriptions import enrich_documents as enrich_descriptions
 from .official_descriptions import OfficialDescriptionClient
@@ -158,25 +159,29 @@ def load_existing(path):
     return existing
 
 
-def nintendo_reads(taiwan_client, schedule_client):
+def nintendo_reads(taiwan_client, schedule_client, search_client=None):
     """Today's Nintendo pages: {page URL: {"status", "entries"}} (entries in the schedules' shape)."""
     unread = {"status": "unavailable", "entries": None}
     listing = taiwan_client.fetch() if taiwan_client is not None else unread
     schedules = schedule_client.fetch() if schedule_client is not None else {}
+    searched = search_client.fetch() if search_client is not None else unread
     return {TW_LIST_URL: {"status": listing.get("status"), "entries": nintendo_official.list_entries(listing.get("entries"))
                           if listing.get("status") == "ok" else None},
-            TW_SCHEDULE_URL: schedules.get("taiwan") or unread, HK_SCHEDULE_URL: schedules.get("hong_kong") or unread}
+            TW_SCHEDULE_URL: schedules.get("taiwan") or unread, HK_SCHEDULE_URL: schedules.get("hong_kong") or unread,
+            TW_SEARCH_URL: {"status": searched.get("status"),
+                            "entries": searched.get("entries") if searched.get("status") == "ok" else None}}
 
 
 def collect(client, *, start: date, previous=None, checked_at=None, page_size=500, max_pages=100,
             name_registry=None, name_client=None, release_registry=None, language_registry=None,
             playstation_client=None, official_description_client=None, nintendo_taiwan_client=None,
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
-            nintendo_japan_client=None):
+            nintendo_japan_client=None, nintendo_search_client=None):
     """nintendo_page_client: an OfficialDescriptionClient for the matched products'
     Hong Kong eShop pages (their languages); sharing its page cache with
     official_description_client lets the descriptions reuse those pages.
-    nintendo_japan_client: Nintendo Japan's software search (nintendo_japan)."""
+    nintendo_japan_client: Nintendo Japan's software search (nintendo_japan).
+    nintendo_search_client: Nintendo Taiwan's site search (nintendo_taiwan_search)."""
     client.verify_platforms()
     end = start + timedelta(days=365)
     # The year branch also retains month/quarter/year dates overlapping the window.
@@ -287,9 +292,9 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             japan_states[public["id"]] = nintendo_japan.merge(
                 master["games"][public["id"]].get(nintendo_japan.FIELD), raw, read, checked_at, tracked=tuple(codes))
         japan_report = (len(due), japan_reads, nintendo_japan_client.request_count)
-    if nintendo_taiwan_client is not None or nintendo_schedule_client is not None:
+    if nintendo_taiwan_client is not None or nintendo_schedule_client is not None or nintendo_search_client is not None:
         # Nintendo's Taiwan and Hong Kong pages, read once for every published NS/NS2 game.
-        reads = nintendo_reads(nintendo_taiwan_client, nintendo_schedule_client)
+        reads = nintendo_reads(nintendo_taiwan_client, nintendo_schedule_client, nintendo_search_client)
         listed = {url: read["entries"] for url, read in reads.items() if read.get("status") == "ok"}
         statuses = {read.get("status") for read in reads.values()}
         read = {"status": "ok" if listed else "rate_limited" if "rate_limited" in statuses else "unavailable",
@@ -334,13 +339,16 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 for code, _ in official_store.nintendo_products(state):
                     state = official_store.merge_price(state, code, price_read, checked_at)
                 merged_states[key] = state
-        # Each matched product's Hong Kong eShop page, for its languages when due:
-        # products never read first, then upcoming games, the oldest read first.
+        # Each matched product's Hong Kong eShop page, for its languages when due
+        # (not while Nintendo Taiwan lists them completely): products never read
+        # first, then upcoming games, the oldest read first.
         if nintendo_page_client is not None:
             shown = {row["id"]: row["releases"] for row in catalog["games"]}
             due = []
             for key, state in merged_states.items():
                 for code, product in official_store.nintendo_products(state):
+                    if official_store.full_taiwan_list(official_store.current_taiwan_languages(state, code, checked_at)):
+                        continue
                     day = next((date.fromisoformat(r["date"]) for r in shown[key] if r["platform"] == code), None)
                     if official_store.languages_due(state[code], day, today):
                         last = (state[code].get("languages") or {}).get("checked_at") or ""
@@ -437,7 +445,8 @@ def main(argv=None):
                                              nintendo_schedule_client=NintendoScheduleClient(),
                                              nintendo_price_client=NintendoPriceClient(),
                                              nintendo_page_client=product_pages,
-                                             nintendo_japan_client=japan_client)
+                                             nintendo_japan_client=japan_client,
+                                             nintendo_search_client=NintendoTaiwanSearchClient())
         finally:
             official_descriptions.close()
             product_pages.close()
