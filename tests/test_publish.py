@@ -198,7 +198,7 @@ def test_ps5_taiwan_store_day_rebuilds_from_the_master_state(ps5_store_bundle):
     assert row["releases"][0]["source_date"] == "2026-10-15"
     assert row["platform_language_support"]["PS5"]["languages"]["tchinese"] is True
     assert "official_store" not in row
-    assert ps5_store_bundle["nintendo_master.json"]["source"]["release_date_policy"] == "taiwan_store_then_igdb_taipei_v1"
+    assert ps5_store_bundle["nintendo_master.json"]["source"]["release_date_policy"] == "taiwan_store_then_nintendo_japan_then_igdb_taipei_v2"
 
 
 @pytest.mark.parametrize("forge", [

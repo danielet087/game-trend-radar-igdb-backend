@@ -33,8 +33,9 @@ from .playstation import (concept_id as sony_concept_id, official_url as playsta
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 FIELD = "official_store"
-# IGDB's platform day in Taiwan time, after a Taiwan store's own release day.
-RELEASE_DATE_POLICY = "taiwan_store_then_igdb_taipei_v1"
+# A Taiwan store's own release day, then (Switch, Switch 2) Nintendo Japan's day
+# (2026-12-05), then IGDB's platform day in Taiwan time.
+RELEASE_DATE_POLICY = "taiwan_store_then_nintendo_japan_then_igdb_taipei_v2"
 SOURCE_NAME = "PlayStation Store 台灣"
 MAX_AGE = timedelta(days=14)
 FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14

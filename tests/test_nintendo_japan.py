@@ -1,0 +1,288 @@
+from datetime import date
+
+import pytest
+
+from nintendo_backend import nintendo_japan as J
+from nintendo_backend.catalog import build_documents, normalize_game
+
+TODAY = date(2026, 12, 5)
+CHECKED = "2026-12-05T00:30:00Z"
+NSUID, NSUID_2 = "70010000101687", "70010000101770"
+
+
+def item(title="ほの暮しの庭", hard="1_HAC", sform="HAC_DOWNLOADABLE", sctg="dl_soft", day="2026.7.30",
+         dsdate="2026-07-30 00:00:00", nsuid=NSUID, **changes):
+    row = {"title": title, "hard": hard, "sform": sform, "sctg": sctg, "sdate": day, "dsdate": dsdate,
+           "nsuid": nsuid, "id": nsuid, "ssitu": "onsale"}
+    row.update(changes)
+    return row
+
+
+def reply(*items, status=0):
+    return {"query": {"q": "x"}, "status": status, "result": {"total": len(items), "items": list(items)}}
+
+
+def game(**changes):
+    row = {"id": 358537, "name": "Village in the Shade", "hypes": 40, "category": 0, "summary": "A farming life.",
+           "platforms": [{"id": 130}, {"id": 508}],
+           "alternative_names": [{"name": "Honogurashi no Niwa", "comment": "Japanese title - romanization"}],
+           "game_localizations": [{"name": "ほの暮しの庭", "region": {"identifier": "ja-JP"}},
+                                  {"name": "고요한 시골 정원 이야기", "region": {"identifier": "ko-KR"}}],
+           "release_dates": [{"id": 1, "platform": {"id": 130}, "category": 0, "y": 2026, "m": 12, "d": 27, "region": 8},
+                             {"id": 2, "platform": {"id": 508}, "category": 0, "y": 2026, "m": 12, "d": 27, "region": 8}]}
+    row.update(changes)
+    return row
+
+
+def products(*items):
+    return J.parse_results(reply(*items))
+
+
+def test_only_full_games_on_switch_hardware_with_an_exact_day_are_products():
+    assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID}
+    for sform, platform in (("HAC_DL", "NS"), ("HAC_CARD", "NS"), ("BEE_DL", "NS2"), ("BEE_DOWNLOADABLE", "NS2"),
+                            ("BEE_CARD", "NS2")):
+        assert J.parse_item(item(sform=sform, hard="1_HAC" if platform == "NS" else "05_BEE"))["platform"] == platform
+    # Announced but not on the eShop yet: Nintendo Japan's day without a product page.
+    assert J.parse_item(item(sctg=None, nsuid=None, id="4817"))["nsuid"] is None
+    for changes in ({"sctg": "aoc", "sform": "DLC"}, {"sctg": "bundle", "sform": "DL_DLC"}, {"hard": "2_CTR"},
+                    {"sform": "CTRWARE"}, {"day": "2027年春", "dsdate": "2027-12-31 00:00:00"},
+                    {"dsdate": "2026-07-31 00:00:00"}, {"dsdate": None}, {"day": "2026.2.30", "dsdate": "2026-02-30 00:00:00"},
+                    {"title": ""}, {"title": "a\nb"}, {"title": None}):
+        assert J.parse_item(item(**changes)) is None, changes
+    # A DLC-like or foreign ID is no eShop page.
+    assert J.parse_item(item(nsuid="70050000075707"))["nsuid"] is None
+
+
+def test_an_off_reply_is_none_and_an_empty_one_is_empty():
+    assert products(item(), item(sctg="aoc", sform="DLC")) == [J.parse_item(item())]
+    assert J.parse_results({"status": 0, "result": {"total": 0, "items": None}}) == []
+    for document in (None, [], {"status": 1, "result": {"items": []}}, {"status": 0}, {"status": 0, "result": {"items": {}}},
+                     {"status": 0, "result": {"total": 3, "items": None}}):
+        assert J.parse_results(document) is None
+
+
+def test_the_japanese_title_is_searched_before_the_igdb_name():
+    assert J.queries(game()) == ["ほの暮しの庭", "Village in the Shade"]
+    kana_alias = game(game_localizations=[], alternative_names=[{"name": "ほのぐらしのにわ"}])
+    assert J.queries(kana_alias) == ["ほのぐらしのにわ", "Village in the Shade"]
+    assert J.queries(game(game_localizations=[], alternative_names=[])) == ["Village in the Shade"]
+
+
+def test_a_version_matches_only_its_exact_title_on_its_hardware():
+    raw = game()
+    found = J.match(raw, {}, products(item(), item(hard="05_BEE", sform="BEE_DOWNLOADABLE", nsuid=NSUID_2)),
+                    {"NS": date(2026, 12, 27), "NS2": date(2026, 12, 27)}, TODAY)
+    assert found == {"NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID},
+                     "NS2": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID_2}}
+    # Only the versions looked for, and never another title.
+    assert set(J.match(raw, {}, products(item()), {"NS2": None}, TODAY)) == set()
+    assert J.match(raw, {}, products(item(title="ほの暮しの庭 デジタルデラックスエディション")), {"NS": None}, TODAY) == {}
+    # "Japanese (English)" titles match either part; a Switch 2 Edition suffix only on Switch 2.
+    sponge = game(name="SpongeBob SquarePants: Titans of the Tide", game_localizations=[], alternative_names=[])
+    title = "スポンジ・ボブ：海の荒神たち (SpongeBob SquarePants: Titans of the Tide)"
+    assert J.match(sponge, {}, products(item(title=title)), {"NS": None}, TODAY)["NS"]["title"] == title
+    rock = game(name="Deep Rock Galactic: Survivor", game_localizations=[], alternative_names=[])
+    edition = "Deep Rock Galactic: Survivor - Nintendo Switch 2 Edition"
+    assert set(J.match(rock, {}, products(item(title=edition, hard="05_BEE", sform="BEE_DL")), {"NS2": None}, TODAY)) == {"NS2"}
+    assert J.match(rock, {}, products(item(title=edition)), {"NS": None}, TODAY) == {}
+
+
+def test_a_version_with_several_days_needs_igdb_to_choose_and_old_products_never_count():
+    raw = game()
+    old_and_new = products(item(day="2026.7.30"), item(day="2025.7.1", dsdate="2025-07-01 00:00:00", nsuid="70010000000001"))
+    # The product from more than a year before the check never counts.
+    assert J.match(raw, {}, old_and_new, {"NS": None}, TODAY)["NS"]["date"] == "2026-07-30"
+    two = products(item(day="2026.7.30"), item(day="2027.12.1", dsdate="2027-12-01 00:00:00", nsuid="70010000000002"))
+    assert J.match(raw, {}, two, {"NS": None}, TODAY) == {}
+    assert J.match(raw, {}, two, {"NS": date(2026, 6, 1)}, TODAY)["NS"]["date"] == "2026-07-30"
+    assert J.match(raw, {}, two, {"NS": date(2027, 3, 1)}, TODAY) == {}  # Both near IGDB's day.
+    # One day on two listings (a package and a download) is one day: the eShop product wins.
+    pair = products(item(nsuid=None, sctg=None), item())
+    assert J.match(raw, {}, pair, {"NS": None}, TODAY)["NS"]["nsuid"] == NSUID
+
+
+class Client:
+    def __init__(self, replies):
+        self.replies, self.names, self.request_count = replies, [], 0
+
+    def search(self, name):
+        self.names.append(name)
+        self.request_count += 1
+        answer = self.replies.get(name, [])
+        return answer if isinstance(answer, dict) else {"status": "ok", "products": products(*answer)}
+
+
+def test_a_lookup_stops_once_every_version_has_its_day():
+    raw, days = game(), {"NS": date(2026, 12, 27), "NS2": date(2026, 12, 27)}
+    both = Client({"ほの暮しの庭": [item(), item(hard="05_BEE", sform="BEE_DL", nsuid=NSUID_2)]})
+    assert set(J.lookup(both, raw, {}, days, TODAY)["found"]) == {"NS", "NS2"} and both.names == ["ほの暮しの庭"]
+    # The English name is searched for the versions still missing.
+    english = Client({"ほの暮しの庭": [item()], "Village in the Shade": [item(title="Village in the Shade", hard="05_BEE",
+                                                                            sform="BEE_DL", nsuid=NSUID_2)]})
+    read = J.lookup(english, raw, {}, days, TODAY)
+    assert read["status"] == "ok" and set(read["found"]) == {"NS", "NS2"}
+    assert english.names == ["ほの暮しの庭", "Village in the Shade"]
+    # A search that stops early says why, with what it found.
+    stopped = Client({"ほの暮しの庭": [item()], "Village in the Shade": {"status": "budget_exhausted", "products": None}})
+    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "found": {
+        "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID}}}
+
+
+def state(outcome="confirmed", checked=CHECKED, attempted=CHECKED, **platforms):
+    result = {"igdb_id": 358537, "name_en": "Village in the Shade", "outcome": outcome, "checked_at": checked,
+              "attempted_at": attempted}
+    result.update(platforms)
+    return result
+
+
+def entry(day="2027-01-14", confirmed=CHECKED, nsuid=NSUID):
+    return {"product": {"title": "ほの暮しの庭", "date": day, "nsuid": nsuid}, "confirmed_at": confirmed}
+
+
+def test_games_are_looked_up_every_three_days_daily_near_their_day_and_once_after_it():
+    assert J.is_due(None, date(2027, 1, 14), TODAY)
+    # An unanswered lookup is repeated the next day.
+    assert not J.is_due(state("rate_limited", checked=None), None, TODAY)
+    assert J.is_due(state("rate_limited", checked=None, attempted="2026-12-04T00:30:00Z"), None, TODAY)
+    two_days_ago = "2026-12-03T00:30:00Z"
+    assert not J.is_due(state(checked=two_days_ago, attempted=two_days_ago), date(2027, 1, 14), TODAY)
+    assert J.is_due(state(checked="2026-12-02T00:30:00Z", attempted="2026-12-02T00:30:00Z"), date(2027, 1, 14), TODAY)
+    assert not J.is_due(state(checked=two_days_ago, attempted=two_days_ago), None, TODAY)
+    yesterday = "2026-12-04T00:30:00Z"
+    assert J.is_due(state(checked=yesterday, attempted=yesterday), date(2026, 12, 19), TODAY)
+    assert not J.is_due(state(), date(2026, 12, 19), TODAY)
+    # Once after the day, then never again.
+    assert J.is_due(state(checked=yesterday, attempted=yesterday), date(2026, 12, 5), TODAY)
+    july = "2026-07-01T00:30:00Z"
+    assert J.is_due(state(checked=july, attempted=july), date(2026, 7, 30), TODAY)
+    assert not J.is_due(state(checked=yesterday, attempted=yesterday), date(2026, 7, 30), TODAY)
+
+
+def test_an_answer_replaces_the_days_and_no_answer_keeps_them():
+    raw = game()
+    found = {"NS": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID}}
+    first = J.merge(None, raw, {"status": "ok", "found": found}, CHECKED)
+    assert first == state(NS=entry())
+    later = "2026-12-08T00:30:00Z"
+    # Not found any more: an unreleased day goes, a day confirmed on or after itself stays.
+    assert J.merge(first, raw, {"status": "ok", "found": {}}, later) == state("unconfirmed", checked=later, attempted=later)
+    final = state(NS=entry(day="2026-07-30"))
+    assert J.merge(final, raw, {"status": "ok", "found": {}}, later)["NS"] == entry(day="2026-07-30")
+    # No answer keeps everything, adds what it found and is tried again.
+    kept = J.merge(first, raw, {"status": "unavailable", "found": {"NS2": found["NS"]}}, later)
+    assert kept == {**state("unavailable", attempted=later, NS=entry()), "NS2": entry(confirmed=later)}
+    assert J.merge(None, raw, {"status": "rate_limited", "found": {}}, later) == {
+        "igdb_id": 358537, "name_en": "Village in the Shade", "attempted_at": later, "outcome": "rate_limited",
+        "checked_at": None}
+
+
+@pytest.mark.parametrize("changes", [
+    {"igdb_id": 1}, {"name_en": "Other"}, {"outcome": "maybe"}, {"attempted_at": "2026-12-06T00:00:00Z"},
+    {"checked_at": "2026-12-05T00:31:00Z"}, {"checked_at": None}, {"attempted_at": "yesterday"},
+])
+def test_a_stored_state_that_does_not_hold_up_is_none(changes):
+    assert J.validated_state(game(), {**state(NS=entry()), **changes}, CHECKED) is None
+
+
+def test_stored_days_are_checked_and_used_only_while_current():
+    raw = game()
+    assert J.validated_state(raw, state(NS=entry(), PS5=entry()), CHECKED) == state(NS=entry())
+    assert J.validated_state(raw, state(NS=entry()), CHECKED, tracked=("NS2",)) == state()
+    for bad in ({"product": {"title": "x", "date": "2027-02-30", "nsuid": NSUID}, "confirmed_at": CHECKED},
+                {"product": {"title": "x", "date": "2027-01-14", "nsuid": "123"}, "confirmed_at": CHECKED},
+                {"product": {"title": "x", "date": "2027-01-14", "nsuid": NSUID, "extra": 1}, "confirmed_at": CHECKED},
+                entry(confirmed="2026-12-05T00:31:00Z")):
+        assert "NS" not in J.validated_state(raw, state(NS=bad), CHECKED)
+    stored = state(NS=entry())
+    assert J.current(stored, "NS", "2026-12-19T00:30:00Z")[0]["date"] == "2027-01-14"
+    assert J.current(stored, "NS", "2026-12-19T00:30:01Z") == (None, None)
+    released = state(NS=entry(day="2026-07-30"))
+    assert J.current(released, "NS", "2027-06-01T00:00:00Z")[1] == CHECKED
+
+
+def test_the_calendar_row_names_nintendo_japan_and_keeps_igdbs_day_as_its_source():
+    igdb = {"source_date": "2026-12-27", "source_timestamp": None, "source_region": "worldwide",
+            "timestamp_taipei_date": None}
+    row = J.japan_release(entry()["product"], CHECKED, igdb, "NS")
+    assert row == {"date": "2027-01-14", "platform": "NS", "precision": "day", "region": "japan",
+                   "source": "official_registry", "date_basis": "japan_official_calendar_day",
+                   "source_date": "2026-12-27", "source_timestamp": None, "source_region": "worldwide",
+                   "time_zone": "Asia/Taipei", "timestamp_taipei_date": None, "timezone_status": "japan_official_date",
+                   "taiwan_release_confirmed": False,
+                   "official_source_url": "https://store-jp.nintendo.com/item/software/D" + NSUID,
+                   "official_source_name": "Nintendo 日本 eShop", "official_verified_at": CHECKED,
+                   "official_product_id": None, "official_concept_id": None, "official_release_time_utc": None}
+    alone = J.japan_release({**entry()["product"], "nsuid": None}, CHECKED, None, "NS2")
+    assert (alone["source_date"], alone["source_region"], alone["official_source_url"], alone["official_source_name"]) == (
+        "2027-01-14", "japan", "https://www.nintendo.com/jp/schedule/", "任天堂日本")
+
+
+START, END = date(2026, 12, 5), date(2027, 12, 5)
+
+
+def test_japans_day_replaces_igdbs_and_a_taiwan_day_still_comes_first():
+    raw = game()
+    row = normalize_game(raw, START, END, CHECKED, japan_state=state(NS=entry(), NS2=entry(day="2027-01-21")))
+    assert [(r["platform"], r["date"], r["region"], r["source_date"]) for r in row["releases"]] == [
+        ("NS", "2027-01-14", "japan", "2026-12-27"), ("NS2", "2027-01-21", "japan", "2026-12-27")]
+    assert row[J.FIELD]["NS"] == entry()
+    # Two weeks without a new answer: IGDB's day again.
+    stale = normalize_game(raw, START, END, "2026-12-19T00:30:01Z", japan_state=state(NS=entry()))
+    assert [(r["platform"], r["region"]) for r in stale["releases"]] == [("NS", "worldwide"), ("NS2", "worldwide")]
+    # A Japan day before the calendar's first day takes the version off the calendar.
+    early = normalize_game(raw, START, END, CHECKED, japan_state=state(NS=entry(day="2026-07-30"),
+                                                                       NS2=entry(day="2026-07-30")))
+    assert early["releases"] == [] and "no_exact_release_in_window" in early["eligibility_reasons"]
+
+
+def test_the_japan_state_stays_private_and_the_rebuild_reaches_the_same_rows():
+    raw = game()
+    master, public, _ = build_documents([raw], start=START, checked_at=CHECKED,
+                                        japan_states={"igdb:358537": state(NS=entry())})
+    assert master["games"]["igdb:358537"][J.FIELD] == state(NS=entry())
+    [row] = public["games"]
+    assert J.FIELD not in row and row["releases"][0]["official_source_name"] == "Nintendo 日本 eShop"
+    rebuilt, rebuilt_public, _ = build_documents([raw], start=START, checked_at=CHECKED, previous=master)
+    assert rebuilt_public["games"] == public["games"] and rebuilt["games"] == master["games"]
+    assert public["source"]["release_date_policy"] == "taiwan_store_then_nintendo_japan_then_igdb_taipei_v2"
+
+
+class Response:
+    def __init__(self, status=200, document=None, content=b"{}"):
+        self.status_code, self.document, self.content = status, document, content
+
+    def json(self):
+        if self.document is None:
+            raise ValueError("not JSON")
+        return self.document
+
+
+class Session:
+    def __init__(self, *responses):
+        self.responses, self.calls = list(responses), []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return self.responses.pop(0)
+
+
+def test_the_client_reads_without_redirects_pauses_between_requests_and_stops_on_a_rate_limit():
+    pauses = []
+    session = Session(Response(document=reply(item())), Response(429), Response(document=reply()))
+    client = J.NintendoJapanClient(session, sleep=pauses.append)
+    assert client.search("ほの暮しの庭") == {"status": "ok", "products": products(item())}
+    url, options = session.calls[0]
+    assert url == J.SEARCH_URL and options == {"params": {"q": "ほの暮しの庭", "limit": 50}, "timeout": 10,
+                                               "allow_redirects": False}
+    assert client.search("x") == {"status": "rate_limited", "products": None}
+    assert client.search("y") == {"status": "rate_limited", "products": None} and len(session.calls) == 2
+    assert pauses == [J.PAUSE_SECONDS]
+
+
+def test_the_client_has_a_request_budget_and_reports_bad_replies_as_unavailable():
+    session = Session(Response(500), Response(document=None), Response(document=reply(), content=b"x" * (J.MAX_BYTES + 1)),
+                      Response(document={"status": 1}))
+    client = J.NintendoJapanClient(session, max_requests=4, sleep=lambda _: None)
+    assert [client.search("x")["status"] for _ in range(5)] == ["unavailable"] * 4 + ["budget_exhausted"]
+    assert client.request_count == 4

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from nintendo_backend import official_store as S
+from nintendo_backend import nintendo_japan as J, official_store as S
 from nintendo_backend.catalog import normalize_game
 from nintendo_backend.collect import collect
 from nintendo_backend.nintendo_schedule import HK_URL, TW_URL, parse_schedule
@@ -145,9 +145,9 @@ class API:
         return [] if endpoint == "popularity_primitives" else self.results.pop(0)
 
 
-def api():
+def api(games=None):
     rows = [{"id": 1, "game": 1001, "platform": 508}, {"id": 2, "game": 1002, "platform": 508}]
-    return API([{"count": 2}, rows, {"count": 2}, [metaphor(), ocarina()]])
+    return API([{"count": 2}, rows, {"count": 2}, games or [metaphor(), ocarina()]])
 
 
 class Schedules:
@@ -192,15 +192,17 @@ class Pages:
         return Response(url, text=OCARINA_PAGE) if url == OCARINA_URL else Response(url, 404)
 
 
-def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None):
+def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
+              games=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
-    return collect(api(), start=start, checked_at=checked_at, previous=previous,
+    return collect(api(games), start=start, checked_at=checked_at, previous=previous,
                    nintendo_schedule_client=schedules or Schedules(),
                    nintendo_price_client=prices or Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}),
                    official_description_client=descriptions,
-                   nintendo_page_client=OfficialDescriptionClient(pages, cache=cache)), pages
+                   nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
+                   nintendo_japan_client=japan), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -268,3 +270,94 @@ def test_the_next_day_without_any_page_keeps_everything_and_a_failed_price_read_
     zelda = next(row for row in public["games"] if row["igdb_id"] == 1002)
     assert zelda["platform_language_support"]["NS2"]["checked_at"] == CHECKED
     assert status["nintendo_official"]["languages"] == {"due_count": 1, "request_count": 1, "outcomes": {"unavailable": 1}}
+
+
+class Japan:
+    """Nintendo Japan's search: {name: [search result items]}."""
+    def __init__(self, replies=None, status="ok"):
+        self.replies, self.status, self.names, self.request_count = replies or {}, status, [], 0
+
+    def search(self, name):
+        self.names.append(name)
+        self.request_count += 1
+        if self.status != "ok":
+            return {"status": self.status, "products": None}
+        items = self.replies.get(name, [])
+        return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
+
+
+def japan_item(title, day, nsuid="70010000999999"):
+    year, month, date_ = (int(part) for part in day.split("-"))
+    return {"title": title, "hard": "05_BEE", "sform": "BEE_DL", "sctg": "dl_soft", "sdate": f"{year}.{month}.{date_}",
+            "dsdate": day + " 00:00:00", "nsuid": nsuid}
+
+
+JAPAN_URL = "https://store-jp.nintendo.com/item/software/D70010000999999"
+
+
+def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-19")]})
+    (master, public, status), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"))
+    games = {row["igdb_id"]: row for row in public["games"]}
+    [release] = games[1001]["releases"]
+    assert (release["date"], release["region"], release["official_source_url"], release["source_date"]) == (
+        "2026-11-19", "japan", JAPAN_URL, "2026-11-11")
+    assert games[1002]["releases"][0]["region"] == "worldwide"  # Not on Nintendo Japan: IGDB's day.
+    assert master["games"]["igdb:1001"][J.FIELD]["NS2"]["product"]["date"] == "2026-11-19"
+    assert J.FIELD not in games[1001]
+    assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
+    assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
+                                        "outcomes": {"found": 1, "not_found": 1}, "japan_day_count": {"NS": 0, "NS2": 1}}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    for forge in (lambda m, p: p["releases"][0].update(date="2026-11-18"),
+                  lambda m, p: m[J.FIELD]["NS2"]["product"].update(date="2026-11-18"),
+                  lambda m, p: m.pop(J.FIELD)):
+        bundle = deepcopy((master, public, status))
+        forge(bundle[0]["games"]["igdb:1001"], next(row for row in bundle[1]["games"] if row["igdb_id"] == 1001))
+        with pytest.raises(PublishError):
+            validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+    # The next day nothing is due: both were checked after their days, which are final now.
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    again = Japan({})
+    (_, public, status), _ = collected(previous=master, checked_at=later, start=day, japan=again,
+                                       schedules=Schedules("unavailable", "unavailable"))
+    assert again.names == [] and status["nintendo_japan"]["due_count"] == 0
+    assert next(row for row in public["games"] if row["igdb_id"] == 1001)["releases"][0]["region"] == "japan"
+
+
+def test_a_taiwan_day_comes_first_and_japans_day_lets_it_match_a_far_igdb_day():
+    far = metaphor(release_dates=[{"id": 11, "platform": {"id": 508}, "category": 0, "date": stamp("2027-03-01"), "region": 8}])
+    # IGDB's 3/1 is 109 days from Nintendo Taiwan's 11/12: no match without another day to go by.
+    (_, public, _), _ = collected(games=[far, ocarina()])
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    assert (meta["releases"][0]["date"], meta["releases"][0]["region"]) == ("2027-03-01", "worldwide")
+    # Nintendo Japan's 11/12 is that other day; Taiwan's own day then comes first.
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-12")]})
+    (master, public, status), _ = collected(games=[far, ocarina()], japan=japan)
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    assert (meta["releases"][0]["date"], meta["releases"][0]["region"], meta["releases"][0]["official_source_url"]) == (
+        "2026-11-12", "taiwan", TW_URL)
+    assert meta["releases"][0]["source_date"] == "2027-03-01"
+    assert status["nintendo_japan"]["japan_day_count"] == {"NS": 0, "NS2": 0}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+
+
+def test_an_unanswered_search_keeps_the_stored_day_and_is_repeated_the_next_day():
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-19")]})
+    (master, _, _), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"))
+    stored = master["games"]["igdb:1001"][J.FIELD]
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    # Zelda's day (11/05) passed before the first check: checked once after it, then final.
+    zelda = master["games"]["igdb:1002"][J.FIELD]
+    assert zelda["outcome"] == "unconfirmed" and not J.is_due(zelda, date(2026, 11, 5), day)
+    down = Japan(status="unavailable")
+    (master2, public, status), _ = collected(previous={**master, "games": {**master["games"], "igdb:1001": {
+        **master["games"]["igdb:1001"], J.FIELD: {**stored, "checked_at": "2026-11-17T00:30:00Z",
+                                                 "attempted_at": "2026-11-17T00:30:00Z"}}}},
+        checked_at=later, start=day, japan=down, schedules=Schedules("unavailable", "unavailable"))
+    assert down.names == ["Metaphor: ReFantazio"]
+    kept = master2["games"]["igdb:1001"][J.FIELD]
+    assert (kept["outcome"], kept["attempted_at"], kept["checked_at"]) == ("unavailable", later, "2026-11-17T00:30:00Z")
+    assert kept["NS2"] == stored["NS2"]
+    assert next(row for row in public["games"] if row["igdb_id"] == 1001)["releases"][0]["date"] == "2026-11-19"
+    assert status["nintendo_japan"]["outcomes"] == {"unavailable": 1}
