@@ -61,6 +61,10 @@ EXTRAS_SINCE = datetime(2026, 12, 5, 8, 41, 49, tzinfo=timezone.utc)
 # 2026-12-05: 「就不用名稱對應 只用商品編號」): a version the store had not
 # confirmed under the name checks is checked once more, released or not.
 NUMBERS_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
+# From this time a product's player counts are read (the owner, 2026-12-05:
+# Coral Island's PS5 version shows 「多人」): a confirmed version checked before
+# it is checked once more.
+PLAYERS_SINCE = datetime(2026, 12, 5, 15, 40, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -211,7 +215,18 @@ def valid_evidence(value):
     if (product and value.get("early_access") is not None
             and (early := valid_early_access(value["early_access"], result["release_time_utc"]))):
         result["early_access"] = early
+    if product and (players := valid_players(value.get("players"))):
+        result["players"] = players
     return result
+
+
+def valid_players(value):
+    """The most players the store lists, {"local", "online"} (1–99 or None, not both None), or None."""
+    if (not isinstance(value, dict) or set(value) != {"local", "online"}
+            or any(count is not None and (type(count) is not int or not 1 <= count <= 99) for count in value.values())
+            or value == {"local": None, "online": None}):
+        return None
+    return dict(value)
 
 
 def _resolved_extras(evidence, previous):
@@ -575,6 +590,10 @@ def is_due(state, game, release_day, today):
     if (today >= NUMBERS_SINCE.date() and _stamp(entry["checked_at"]) < NUMBERS_SINCE
             and not isinstance(entry.get("evidence"), dict)):
         return True  # Once more, by the store number alone (NUMBERS_SINCE).
+    if (today >= PLAYERS_SINCE.date() and _stamp(entry["checked_at"]) < PLAYERS_SINCE
+            and isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
+            and "players" not in entry["evidence"]):
+        return True  # Once more, for the product's player counts (PLAYERS_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
@@ -731,6 +750,30 @@ def platform_demos(state, checked_at):
         return {}
     return {"PS5": {"title": demo["title"], "url": demo["source_url"], "released_at": demo["released_at"],
                     "source": SOURCE_NAME, "checked_at": confirmed}}
+
+
+def platform_play_modes(state, checked_at):
+    """Whether the PS5 version plays alone or together, by its Taiwan product's notices.
+
+    {"PS5": {status, local_players, online_players, source, source_url,
+    checked_at}} while the product is current, or {}. More than one player on
+    the console or online is multiplayer; one player and none online is single.
+    The owner, 2026-12-05: Coral Island's PS5 version shows 「多人」 (IGDB lists
+    single player only).
+    """
+    evidence, confirmed = current_evidence(state, checked_at)
+    players = (evidence or {}).get("players")
+    if not players:
+        return {}
+    local, online = players["local"], players["online"]
+    if (local or 0) > 1 or (online or 0) > 1:
+        status = "multiplayer"
+    elif local == 1 and (online or 0) <= 1:
+        status = "single"
+    else:
+        return {}
+    return {"PS5": {"status": status, "local_players": local, "online_players": online, "source": SOURCE_NAME,
+                    "source_url": evidence["source_url"], "checked_at": confirmed}}
 
 
 def platform_early_access(state, checked_at):

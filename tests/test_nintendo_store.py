@@ -494,3 +494,12 @@ def test_japans_languages_reach_the_page_and_the_publisher_rebuilds_them():
     next(row for row in bundle[1]["games"] if row["igdb_id"] == 1001)["platform_language_support"]["NS2"]["languages"].update(tchinese=True)
     with pytest.raises(PublishError):
         validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+
+
+def test_without_a_taiwan_or_hong_kong_shop_the_japan_eshop_page_is_the_shop():
+    # Coral Island (the owner, 2026-12-05): 「任天堂 eShop（日本）」.
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-19")]})
+    (master, public, status), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"))
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    assert meta["platform_urls"]["NS2"] == JAPAN_URL
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)

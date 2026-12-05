@@ -196,6 +196,14 @@ def content_policy(game):
             "source": "IGDB", "themes": themes, "age_ratings": ratings, "summary_present": bool(summary.strip())}
 
 
+def _taiwan_or_hong_kong_nintendo(url):
+    """A Nintendo page for Taiwan or Hong Kong (nintendo.com/tw/…, nintendo.com.hk, the HK eShop)."""
+    parts = urlparse(url)
+    host, path = (parts.hostname or "").lower(), parts.path.lower()
+    return (host.endswith("nintendo.com.hk") or (host == "www.nintendo.com" and path.startswith(("/tw/", "/hk/")))
+            or (host == "ec.nintendo.com" and path.startswith("/hk/")))
+
+
 def normalize_game(game, start: date, end: date, checked_at: str, *, previous=None, name_registry=None,
                    release_registry=None, language_registry=None, store_state=_FROM_PREVIOUS,
                    japan_state=_FROM_PREVIOUS, code_state=_FROM_PREVIOUS):
@@ -347,6 +355,14 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     platform_urls = {"PS5": playstation_urls[0]} if playstation_urls else {}
     for code, product in products:
         platform_urls[code] = nintendo_eshop.title_url(product["nsuid"])
+    # Not sold in Taiwan or Hong Kong: Nintendo Japan's eShop page is the shop
+    # (the owner, 2026-12-05: 「任天堂 eShop（日本）」, Coral Island's NS2 version),
+    # unless IGDB links a Taiwan or Hong Kong Nintendo page.
+    local_page = any(_taiwan_or_hong_kong_nintendo(url) for url in nintendo_urls)
+    for code in ("NS", "NS2"):
+        product, _ = nintendo_japan.current(japan, code, checked_at)
+        if code in tracked_codes and code not in platform_urls and not local_page and product and product.get("nsuid"):
+            platform_urls[code] = nintendo_japan.STORE_URL.format(product["nsuid"])
     naming = names(game, registry=name_registry, previous=previous)
     naming = nintendo_official.official_name(game, products, naming) or naming
     result = {"id": "igdb:" + str(game["id"]), "igdb_id": game["id"],
@@ -365,6 +381,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               "platform_urls": dict(sorted(platform_urls.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
               "platform_prices": official_store.platform_prices(store, checked_at),
               "platform_demos": official_store.platform_demos(store, checked_at),
+              "platform_play_modes": official_store.platform_play_modes(store, checked_at),
               "platform_early_access": official_store.platform_early_access(store, checked_at),
               "game_type": game_type, "content_screening": screening,
               "sexual_content_screened": screening["status"] == "screened", "calendar_eligible": not reasons,
@@ -438,9 +455,11 @@ def validate_retained_candidate(row, id_, checked_at):
                   "release_records", "websites", "platform_history"):
         if not isinstance(row.get(field), list) or any(not isinstance(item, dict) for item in row[field]):
             invalid()
-    # Rows kept from before 2026-12-05 have no earlier releases yet.
+    # Rows kept from before 2026-12-05 have no earlier releases or play modes yet.
     if "earlier_releases" in row and (not isinstance(row["earlier_releases"], list)
                                       or any(not isinstance(item, dict) for item in row["earlier_releases"])):
+        invalid()
+    if "platform_play_modes" in row and not isinstance(row["platform_play_modes"], dict):
         invalid()
     for field in ("platform_language_support", "platform_editions", "platform_urls", "exclusivity"):
         if not isinstance(row.get(field), dict):

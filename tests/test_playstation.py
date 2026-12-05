@@ -581,3 +581,23 @@ def test_every_listed_language_the_site_knows_makes_a_complete_list():
     assert found["complete"] is True and found["supported_languages"] == ["zh-Hans", "en", "id", "pt", "vi", "el"]
     # One the site cannot name: the list is not taken; the title's languages stand.
     assert ps.parse_store_metadata(body.replace("Greek", "Malay"), CONCEPT_URL)["complete"] is False
+
+
+def notices(*rows, key="Common"):
+    return {"__typename": "CompatibilityNotices", "PS4": None, "PS5": None,
+            key: [{"__typename": "CompatibilityNotice", "type": kind, "value": value, "targetPlatforms": None}
+                  for kind, value in rows]}
+
+
+def test_the_products_player_counts_come_from_its_notices():
+    # Coral Island: one player on the console, four online (with PS Plus).
+    rows = [("NO_OF_PLAYERS", "1"), ("NO_OF_NETWORK_PLAYERS", "4"), ("NO_OF_NETWORK_PLAYERS_PS_PLUS", "4"),
+            ("ONLINE_PLAY_MODE", "OPTIONAL"), ("PS_PLUS_REQUIRED", "true")]
+    found = ps.parse_store_metadata(html(metadata(compatibilityNoticesByPlatform=notices(*rows))), URL)
+    assert found["players"] == {"local": 1, "online": 4}
+    assert ps.parse_store_metadata(html(metadata(compatibilityNoticesByPlatform=notices(("NO_OF_PLAYERS", "1-4"), key="PS5"))),
+                                   URL)["players"] == {"local": 4, "online": None}
+    # None listed, or one that cannot be read: no counts; the game is still read.
+    for value in (notices(), notices(("NO_OF_PLAYERS", "many")), {"PS5": None, "PS4": None}):
+        found = ps.parse_store_metadata(html(metadata(compatibilityNoticesByPlatform=value)), URL)
+        assert found["product_id"] == PRODUCT and "players" not in found

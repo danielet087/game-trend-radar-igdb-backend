@@ -84,6 +84,46 @@ def concept_id(value):
     return _STORE_PATH.fullmatch(urlsplit(url).path)[5]
 
 
+_PLAYERS = re.compile(r"\s*(\d{1,2})(?:\s*[-–~～]\s*(\d{1,2}))?\s*")
+
+
+def _players(documents, product_id):
+    """How many play the product, from the store's notices: {"local", "online"} (most players), or None.
+
+    Sony lists them per product (PS5 and Common notices): NO_OF_PLAYERS for one
+    console, NO_OF_NETWORK_PLAYERS (also with PS Plus) online. Pages that list
+    different ones, or none, give none."""
+    found = None
+    for document in documents:
+        row = document["cache"].get("Product:" + product_id)
+        notices = row.get("compatibilityNoticesByPlatform") if isinstance(row, dict) else None
+        if not isinstance(notices, dict):
+            continue
+        listed = [notice for key in ("PS5", "Common") for notice in notices.get(key) or []
+                  if isinstance(notice, dict) and (notice.get("targetPlatforms") in (None, [])
+                                                   or "PS5" in (notice.get("targetPlatforms") or []))]
+        if not listed:
+            continue
+        counts = {"local": None, "online": None}
+        for notice in listed:
+            field = {"NO_OF_PLAYERS": "local", "NO_OF_NETWORK_PLAYERS": "online",
+                     "NO_OF_NETWORK_PLAYERS_PS_PLUS": "online"}.get(notice.get("type"))
+            match = _PLAYERS.fullmatch(notice["value"]) if field and isinstance(notice.get("value"), str) else None
+            if field and not match:
+                return None
+            if match:
+                most = int(match[2] or match[1])
+                if not 1 <= most <= 99:
+                    return None
+                counts[field] = max(counts[field] or 0, most)
+        if counts == {"local": None, "online": None}:
+            continue
+        if found is not None and found != counts:
+            return None
+        found = counts
+    return found
+
+
 def _trial_only(row, ctas):
     """A free pass to play with a friend is listed as a full game but only
     downloads as a trial (It Takes Two's Friend's Pass)."""
@@ -506,6 +546,7 @@ def parse_store_metadata(html, url):
     if len(candidates) != 1 or not isinstance(candidates[0].get("name"), str):
         return None
     product = candidates[0]
+    players = _players(documents, product["id"]) if isinstance(product.get("id"), str) else None
     public_url = "https://store.playstation.com/" + ("zh-hant-tw" if region == "taiwan" else "zh-hant-hk") + "/product/" + product["id"]
     result = {"product_id": product["id"], "official_title": product["name"],
               "region": region, "source_url": public_url, "supported_languages": [], "complete": False}
@@ -560,6 +601,8 @@ def parse_store_metadata(html, url):
     if not result["supported_languages"] and re.search(r"\([^)]*\bChinese\b[^)]*\)", product["name"], re.I):
         # A generic Chinese storefront suffix cannot prove script variants.
         result.update(supported_languages=["zh"], evidence_type="official_chinese_unspecified")
+    if players:
+        result["players"] = players
     return result
 
 
