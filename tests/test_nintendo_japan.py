@@ -40,7 +40,7 @@ def products(*items):
 
 def test_only_full_games_on_switch_hardware_with_an_exact_day_are_products():
     assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID,
-                                    "code": None, "lang": []}
+                                    "code": None, "lang": [], "players": None}
     assert J.parse_item(item(icode="bvg3a"))["code"] == "BVG3A"
     for code in ("BVG3", "BVG3AA", "BV-3A", 12345):
         assert J.parse_item(item(icode=code))["code"] is None
@@ -77,8 +77,8 @@ def test_a_version_matches_only_its_exact_title_on_its_hardware():
     raw = game()
     found = J.match(raw, {}, products(item(), item(hard="05_BEE", sform="BEE_DOWNLOADABLE", nsuid=NSUID_2)),
                     {"NS": date(2026, 12, 27), "NS2": date(2026, 12, 27)}, TODAY)
-    assert found == {"NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": []},
-                     "NS2": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID_2, "lang": []}}
+    assert found == {"NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": [], "players": None},
+                     "NS2": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID_2, "lang": [], "players": None}}
     # Only the versions looked for, and never another title.
     assert set(J.match(raw, {}, products(item()), {"NS2": None}, TODAY)) == set()
     assert J.match(raw, {}, products(item(title="ほの暮しの庭 デジタルデラックスエディション")), {"NS": None}, TODAY) == {}
@@ -113,7 +113,8 @@ def test_a_software_code_finds_the_version_before_names():
     assert J.match(hela, {}, found, {"NS2": date(2026, 12, 1)}, TODAY) == {}
     # The US code is AA2RA: the same software (its first four characters), Japan's version.
     assert J.match(hela, {}, found, {"NS2": date(2026, 12, 1)}, TODAY, {"AA2RA"}) == {
-        "NS2": {"title": "Hela：ちいさなねずみと魔法の森", "date": "2026-12-01", "nsuid": NSUID, "code": "AA2RB", "lang": []}}
+        "NS2": {"title": "Hela：ちいさなねずみと魔法の森", "date": "2026-12-01", "nsuid": NSUID, "code": "AA2RB", "lang": [],
+                "players": None}}
     # An exact code comes before the same software's other version.
     two = products(item(title="Version B", icode="AA2RB", nsuid=NSUID_2),
                    item(title="Version A", icode="AA2RA", day="2026.8.6", dsdate="2026-08-06 00:00:00"))
@@ -128,7 +129,7 @@ def test_a_software_code_finds_the_version_before_names():
     days = products(item(title="Other", icode="BVG3A", nsuid=NSUID_2, day="2026.9.1", dsdate="2026-09-01 00:00:00"),
                     item(title="Other 2", icode="BVG3A", nsuid="70010000000003"), item(title="ほの暮しの庭", nsuid=None, sctg=None))
     assert J.match(game(), {}, days, {"NS": None}, TODAY, {"BVG3A"})["NS"] == {
-        "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": None, "lang": []}
+        "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": None, "lang": [], "players": None}
 
 
 class Client:
@@ -155,7 +156,7 @@ def test_a_lookup_stops_once_every_version_has_its_day():
     # A search that stops early says why, with what it found.
     stopped = Client({"ほの暮しの庭": [item()], "Village in the Shade": {"status": "budget_exhausted", "products": None}})
     assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "found": {
-        "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": []}}}
+        "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": [], "players": None}}}
 
 
 def state(outcome="confirmed", checked=CHECKED, attempted=CHECKED, **platforms):
@@ -165,8 +166,9 @@ def state(outcome="confirmed", checked=CHECKED, attempted=CHECKED, **platforms):
     return result
 
 
-def entry(day="2027-01-14", confirmed=CHECKED, nsuid=NSUID, lang=()):
-    return {"product": {"title": "ほの暮しの庭", "date": day, "nsuid": nsuid, "lang": list(lang)}, "confirmed_at": confirmed}
+def entry(day="2027-01-14", confirmed=CHECKED, nsuid=NSUID, lang=(), players=None):
+    return {"product": {"title": "ほの暮しの庭", "date": day, "nsuid": nsuid, "lang": list(lang), "players": players},
+            "confirmed_at": confirmed}
 
 
 def test_games_are_looked_up_every_three_days_daily_near_their_day_and_once_after_it():
@@ -219,7 +221,7 @@ def test_the_products_codes_are_kept_and_given_for_taiwans_match():
 
 def test_an_answer_replaces_the_days_and_no_answer_keeps_them():
     raw = game()
-    found = {"NS": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID, "lang": []}}
+    found = {"NS": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID, "lang": [], "players": None}}
     first = J.merge(None, raw, {"status": "ok", "found": found}, CHECKED)
     assert first == state(NS=entry())
     later = "2026-12-08T00:30:00Z"
@@ -365,8 +367,8 @@ def test_a_product_keeps_the_languages_nintendo_japan_lists():
 
 def test_a_lookup_from_before_languages_is_repeated_once():
     before, after = "2026-12-05T08:30:00Z", "2026-12-05T14:00:00Z"
-    old = {"NS": {"product": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "code": "BVG3A"},
-                  "confirmed_at": before}}
+    old = {"NS": {"product": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "code": "BVG3A",
+                              "players": None}, "confirmed_at": before}}
     assert J.is_due(state(checked=before, attempted=before, **old), date(2026, 7, 30), date(2026, 12, 6))
     assert not J.is_due(state(checked=after, attempted=after, **old), date(2026, 7, 30), date(2026, 12, 6))
     # Looked up with its languages (none listed is an answer too): its own turns.
@@ -395,3 +397,59 @@ def test_japans_languages_fill_only_a_version_nothing_else_gives():
     for other in (state(NS2=entry(day="2026-12-08")), state(NS2=entry(day="2026-12-08", nsuid=None, lang=["ja"])), None):
         languages = {"NS2": unknown_support()}
         assert J.apply_languages(languages, other, CHECKED) == [] and languages["NS2"]["status"] == "unknown"
+
+
+def test_a_product_keeps_the_player_counts_nintendo_japan_lists():
+    # One console, local wireless, online: the most players each way.
+    assert J.parse_item(item(player=["1"], nplayer=["1~4"]))["players"] == {"local": 1, "wireless": None, "online": 4}
+    assert J.parse_item(item(player=["1~4"], lplayer=["2~8"], nplayer=["2~24", "1"]))["players"] == {
+        "local": 4, "wireless": 8, "online": 24}
+    assert J.parse_item(item(player=["1～2"], lplayer=[]))["players"] == {"local": 2, "wireless": None, "online": None}
+    # None listed, or one count off: no counts at all.
+    assert J.parse_item(item())["players"] is None
+    for changes in ({"player": "1"}, {"player": ["0"]}, {"player": ["4~2"]}, {"nplayer": ["1~100"]}, {"player": [1]},
+                    {"player": ["1"], "nplayer": ["一人"]}, {"lplayer": ["2"] * 11}):
+        assert J.parse_item(item(**changes))["players"] is None, changes
+    raw = game()
+    found = J.match(raw, {}, products(item(player=["1"], nplayer=["1~4"])), {"NS": None}, TODAY)
+    assert found["NS"]["players"] == {"local": 1, "wireless": None, "online": 4}
+    kept = J.validated_state(raw, J.merge(None, raw, {"status": "ok", "found": found}, CHECKED), CHECKED)
+    assert kept["NS"]["product"]["players"] == {"local": 1, "wireless": None, "online": 4}
+    for players in ({"local": 0, "wireless": None, "online": 4}, {"local": 1, "online": 4},
+                    {"local": None, "wireless": None, "online": None}, {"local": "1", "wireless": None, "online": None}):
+        forged = J.merge(None, raw, {"status": "ok", "found": {"NS": {**found["NS"], "players": players}}}, CHECKED)
+        assert "NS" not in J.validated_state(raw, forged, CHECKED), players
+
+
+def test_a_lookup_from_before_player_counts_is_repeated_once():
+    before, after, today = "2026-12-05T14:00:00Z", "2026-12-05T16:30:00Z", date(2026, 12, 6)
+    old = {"NS": {"product": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": ["ja"]},
+                  "confirmed_at": before}}
+    for release in (date(2026, 7, 30), date(2027, 1, 14), None):
+        assert J.is_due(state(checked=before, attempted=before, **old), release, today)
+        assert not J.is_due(state(checked=after, attempted=after, **old), release, today)
+    # Looked up with its counts (none listed is an answer too): its own turns.
+    assert not J.is_due(state(checked=before, attempted=before, NS=entry(day="2026-07-30", confirmed=before)),
+                        date(2026, 7, 30), today)
+
+
+def test_japans_player_counts_say_whether_a_switch_version_plays_together():
+    url = "https://store-jp.nintendo.com/item/software/D" + NSUID
+    rows = {"online": ({"local": 1, "wireless": None, "online": 4}, "multiplayer"),
+            "couch": ({"local": 4, "wireless": 8, "online": None}, "multiplayer"),
+            "wireless": ({"local": 1, "wireless": 4, "online": None}, "multiplayer"),
+            "alone": ({"local": 1, "wireless": None, "online": 1}, "single")}
+    for players, status in rows.values():
+        modes = J.play_modes(state(NS2=entry(day="2026-12-08", players=players)), CHECKED)
+        assert modes == {"NS2": {"status": status, "local_players": players["local"],
+                                 "wireless_players": players["wireless"], "online_players": players["online"],
+                                 "source": "Nintendo 日本 eShop", "source_url": url, "checked_at": CHECKED}}
+    together = {"local": 1, "wireless": None, "online": 4}
+    # Online alone without a console count, no counts, no eShop page, an untracked or stale version: nothing.
+    for japan, tracked in ((state(NS2=entry(day="2026-12-08", players={"local": None, "wireless": None, "online": 1})), ("NS2",)),
+                           (state(NS2=entry(day="2026-12-08")), ("NS2",)),
+                           (state(NS2=entry(day="2026-12-08", nsuid=None, players=together)), ("NS2",)),
+                           (state(NS2=entry(day="2026-12-08", players=together)), ("NS",)),
+                           (state(NS2=entry(day="2027-03-01", confirmed="2026-11-01T00:30:00Z", players=together)), ("NS2",)),
+                           (None, ("NS2",))):
+        assert J.play_modes(japan, CHECKED, tracked) == {}

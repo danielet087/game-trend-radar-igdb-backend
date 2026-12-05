@@ -27,7 +27,9 @@ A day is used while it is current: confirmed within MAX_AGE, or confirmed on
 or after the day itself. Taiwan's official day still comes first (catalog).
 
 The product's languages (its `lang`) fill a version whose languages nothing
-else gives (apply_languages; the owner, 2026-12-05).
+else gives (apply_languages; the owner, 2026-12-05). Its player counts (on one
+console, by local wireless and online) say whether the version plays alone or
+together (play_modes; the owner, 2026-12-05, like the PS5 version's).
 """
 from __future__ import annotations
 
@@ -71,6 +73,12 @@ CODES_SINCE = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
 # Lookups before products kept their languages (2026-12-05): a game with a
 # product found without them is looked up once more (is_due).
 LANGUAGES_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
+# Lookups before products kept their player counts (2026-12-05): a game with a
+# product found without them is looked up once more (is_due).
+PLAYERS_SINCE = datetime(2026, 12, 5, 16, 0, tzinfo=timezone.utc)
+# A product's player counts: on one console (`player`), by local wireless
+# between consoles (`lplayer`) and online (`nplayer`), each "N" or "N~M".
+PLAYER_FIELDS = {"local": "player", "wireless": "lplayer", "online": "nplayer"}
 # Nintendo Japan's language codes (a product's `lang`) as the site's codes.
 LANGUAGE_CODES = {"ja": "ja", "en": "en", "en_US": "en", "en_GB": "en", "zh_TW": "zh-Hant", "zh_CN": "zh-Hans",
                   "ko": "ko", "fr": "fr", "fr_US": "fr", "de": "de", "es": "es", "es_US": "es-419", "it": "it",
@@ -81,6 +89,7 @@ _NSUID = re.compile(r"7001\d{10}")
 _CODE = re.compile(r"[A-Z0-9]{5}")
 _SDATE = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
 _LANG = re.compile(r"[a-z]{2}(?:_[A-Z]{2})?")
+_PLAYERS = re.compile(r"(\d{1,2})(?:[~～](\d{1,2}))?")
 
 
 def _stamp(value):
@@ -110,11 +119,42 @@ def source(product):
     return SCHEDULE_URL, SOURCE_NAMES["schedule"]
 
 
+def _most_players(value):
+    """The most players a count lists ("1", "2~8"); None when it lists none, False when it is off."""
+    if value is None or value == []:
+        return None
+    if not isinstance(value, list) or len(value) > 10:
+        return False
+    most = 0
+    for text in value:
+        match = _PLAYERS.fullmatch(text.strip()) if isinstance(text, str) else None
+        low, high = (int(match[1]), int(match[2] or match[1])) if match else (0, 0)
+        if not 1 <= low <= high <= 99:
+            return False
+        most = max(most, high)
+    return most
+
+
+def parse_players(item):
+    """{"local", "wireless", "online"}: the most players each way (None where the
+    product lists none), or None when it lists no count at all or one is off."""
+    counts = {key: _most_players(item.get(field)) for key, field in PLAYER_FIELDS.items()}
+    if any(count is False for count in counts.values()) or all(count is None for count in counts.values()):
+        return None
+    return counts
+
+
+def valid_players(value):
+    return (isinstance(value, dict) and set(value) == set(PLAYER_FIELDS)
+            and all(count is None or (type(count) is int and 1 <= count <= 99) for count in value.values())
+            and any(count is not None for count in value.values()))
+
+
 def parse_item(item):
-    """A search result as a full game {platform, title, date, nsuid, code, lang}, or None.
+    """A search result as a full game {platform, title, date, nsuid, code, lang, players}, or None.
 
     lang: the languages Nintendo Japan lists for the product, as its own codes
-    (empty when it lists none)."""
+    (empty when it lists none); players: parse_players."""
     if not isinstance(item, dict):
         return None
     platform = HARDWARE.get(item.get("hard"))
@@ -140,7 +180,8 @@ def parse_item(item):
             "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None,
             "code": code if code and _CODE.fullmatch(code) else None,
             "lang": list(dict.fromkeys(lang)) if isinstance(lang, list) and len(lang) <= 40
-            and all(isinstance(value, str) and _LANG.fullmatch(value) for value in lang) else []}
+            and all(isinstance(value, str) and _LANG.fullmatch(value) for value in lang) else [],
+            "players": parse_players(item)}
 
 
 def parse_results(document):
@@ -231,6 +272,7 @@ def match(game, row, products, igdb_days, today, codes=()):
         if chosen.get("code"):
             found[platform]["code"] = chosen["code"]
         found[platform]["lang"] = list(chosen.get("lang") or [])
+        found[platform]["players"] = deepcopy(chosen.get("players"))
     return found
 
 
@@ -262,7 +304,8 @@ def is_due(state, release_day, today, codes=()):
     where codes can add something: a product found without its code (for
     Nintendo Taiwan's match), or nothing found while the game has codes (the
     US eShop pages', nintendo_codes) to look for. A check from before
-    LANGUAGES_SINCE that found a product is repeated once, for its languages.
+    LANGUAGES_SINCE that found a product is repeated once, for its languages,
+    and one from before PLAYERS_SINCE once, for its player counts.
     """
     state = state or {}
     attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
@@ -276,6 +319,9 @@ def is_due(state, release_day, today, codes=()):
     if (today >= LANGUAGES_SINCE.date() and _stamp(state["checked_at"]) < LANGUAGES_SINCE
             and any("lang" not in product for product in products)):
         return True  # Once more, for the products' languages (LANGUAGES_SINCE).
+    if (today >= PLAYERS_SINCE.date() and _stamp(state["checked_at"]) < PLAYERS_SINCE
+            and any("players" not in product for product in products)):
+        return True  # Once more, for the products' player counts (PLAYERS_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
@@ -290,14 +336,15 @@ def is_due(state, release_day, today, codes=()):
 
 
 def _valid_product(value):
-    if (not isinstance(value, dict) or set(value) - {"code", "lang"} != {"title", "date", "nsuid"}
+    if (not isinstance(value, dict) or set(value) - {"code", "lang", "players"} != {"title", "date", "nsuid"}
             or not isinstance(value["title"], str) or not 0 < len(value["title"].strip()) <= 240
             or not _valid_day(value["date"])
             or (value["nsuid"] is not None and not (isinstance(value["nsuid"], str) and _NSUID.fullmatch(value["nsuid"])))
             or ("code" in value and not (isinstance(value["code"], str) and _CODE.fullmatch(value["code"])))
             or ("lang" in value and not (isinstance(value["lang"], list) and len(value["lang"]) <= 40
                                          and len(set(value["lang"])) == len(value["lang"])
-                                         and all(isinstance(code, str) and _LANG.fullmatch(code) for code in value["lang"])))):
+                                         and all(isinstance(code, str) and _LANG.fullmatch(code) for code in value["lang"])))
+            or ("players" in value and value["players"] is not None and not valid_players(value["players"]))):
         return None
     return deepcopy(value)
 
@@ -402,6 +449,34 @@ def apply_languages(languages, state, checked_at):
             "checked_at": confirmed, "evidence_type": "official_product_languages"}, product=False)
         filled.append(code)
     return filled
+
+
+def play_modes(state, checked_at, tracked=PLATFORMS):
+    """Whether each NS/NS2 version plays alone or together, by its Japan eShop product.
+
+    {platform: {status, local_players, wireless_players, online_players, source,
+    source_url, checked_at}} for the tracked versions whose current product
+    lists player counts. More than one player any way is multiplayer; one on
+    the console and no more any other way is single. The owner, 2026-12-05:
+    like the PS5 version's (official_store.platform_play_modes); Coral Island's
+    NS2 version lists one player and one to four online, so 「多人」.
+    """
+    result = {}
+    for code in PLATFORMS:
+        product, confirmed = current(state, code, checked_at)
+        counts = (product or {}).get("players")
+        if code not in tracked or not counts or not product.get("nsuid"):
+            continue
+        if any((count or 0) > 1 for count in counts.values()):
+            status = "multiplayer"
+        elif counts["local"] == 1:
+            status = "single"
+        else:
+            continue
+        result[code] = {"status": status, "local_players": counts["local"], "wireless_players": counts["wireless"],
+                        "online_players": counts["online"], "source": SOURCE_NAMES["eshop"],
+                        "source_url": STORE_URL.format(product["nsuid"]), "checked_at": confirmed}
+    return result
 
 
 def japan_release(product, confirmed_at, igdb_record, platform):
