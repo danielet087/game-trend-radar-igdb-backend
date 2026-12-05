@@ -24,12 +24,20 @@ _NSUID = re.compile(r"/o5v89n4kg6h4/(7001\d{10})")
 _PAIR = re.compile(r"(.+?)\s*[（(]([^()（）]+)[)）]\s*")
 
 
+# Japanese forms of characters Taiwan writes in the traditional form (進撃 and
+# 進擊): both sides of a match are folded to the Taiwan form (2026-12-05).
+# Characters both scripts use with other meanings (台, 余, 芸, 弁) are left out.
+_JAPANESE_FORMS = str.maketrans(
+    "撃戦闘気鉄竜剣国会来学楽伝転円帰弾黒広関桜価画絵覚巻歓旧拠挙区駆経継軽検険権験県厳号済雑参残歯児辞実写釈寿収従獣縦処条状乗浄譲触尽図粋酔随数声斉静専浅銭潜繊双壮争荘捜挿巣装騒増蔵臓属続対体帯滞滝択沢単担団断遅昼虫庁聴逓点灯当党盗稲徳独読届悩脳覇廃拝売麦発髪抜晩蛮浜払仏変辺舗宝豊没万満黙訳薬与誉揺様頼乱覧両猟緑涙塁励礼霊齢恋炉労楼録湾亜悪医営栄駅塩縁応欧殴穏仮壊懐渇陥寛観顔戯犠虚峡挟郷暁勲薫径渓掲携鶏倹圏献顕呉娯効恒黄鉱砕斎歳剤惨桟蚕賛湿舎渋粛叙将称渉焼証奨剰畳縄壌醸嘱寝穂髄枢瀬窃摂践禅曽総堕胆鋳徴勅弐歩毎麺弥謡隣暦歴錬隷姫亀恵頚囲狭拡",
+    "擊戰鬥氣鐵龍劍國會來學樂傳轉圓歸彈黑廣關櫻價畫繪覺卷歡舊據舉區驅經繼輕檢險權驗縣嚴號濟雜參殘齒兒辭實寫釋壽收從獸縱處條狀乘淨讓觸盡圖粹醉隨數聲齊靜專淺錢潛纖雙壯爭莊搜插巢裝騷增藏臟屬續對體帶滯瀧擇澤單擔團斷遲晝蟲廳聽遞點燈當黨盜稻德獨讀屆惱腦霸廢拜賣麥發髮拔晚蠻濱拂佛變邊舖寶豐沒萬滿默譯藥與譽搖樣賴亂覽兩獵綠淚壘勵禮靈齡戀爐勞樓錄灣亞惡醫營榮驛鹽緣應歐毆穩假壞懷渴陷寬觀顏戲犧虛峽挾鄉曉勳薰徑溪揭攜雞儉圈獻顯吳娛效恆黃礦碎齋歲劑慘棧蠶贊濕舍澀肅敘將稱涉燒證獎剩疊繩壤釀囑寢穗髓樞瀨竊攝踐禪曾總墮膽鑄徵敕貳步每麵彌謠鄰曆歷鍊隸姬龜惠頸圍狹擴")
+
+
 def normalize(value):
     if not isinstance(value, str):
         return ""
     # The marks go first: NFKC turns ™ into "TM".
     value = unicodedata.normalize("NFKC", value.replace("™", "").replace("®", "").replace("©", ""))
-    return "".join(char for char in value.casefold() if char.isalnum())
+    return "".join(char for char in value.casefold() if char.isalnum()).translate(_JAPANESE_FORMS)
 
 
 def title_keys(title):

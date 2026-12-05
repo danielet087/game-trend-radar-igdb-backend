@@ -83,6 +83,14 @@ def _normalize(value):
                    if c.isalnum())
 
 
+def _known_names(name_en, aliases=()):
+    """IGDB's name and its English alternative names: Sony's fixed English name
+    (invariantName) may be either (A.O.T. 3 for Attack on Titan 3), as the
+    description stage already accepts."""
+    names = {_normalize(value) for value in [name_en, *(aliases or ())] if isinstance(value, str)}
+    return names - {""}
+
+
 def _title_matches(title, name):
     # Remove only a recognizable language-version suffix, never Deluxe, DLC,
     # remaster or bundle labels that change the product identity.
@@ -166,7 +174,7 @@ _LANGUAGES = {
 }
 
 
-def _concept_release(parser, documents, match, name_en, region):
+def _concept_release(parser, documents, match, name_en, region, aliases=()):
     """Read an announced native concept only with a displayed UTC instant.
 
     Some future games have no purchasable product yet. Their exact concept
@@ -206,7 +214,7 @@ def _concept_release(parser, documents, match, name_en, region):
             else:
                 concept[key] = deepcopy(value)
     if (not isinstance(concept.get("name"), str) or not _title_matches(concept["name"], name_en)
-            or (concept.get("invariantName") and _normalize(concept["invariantName"]) != _normalize(name_en))
+            or (concept.get("invariantName") and _normalize(concept["invariantName"]) not in _known_names(name_en, aliases))
             or concept.get("isAnnounce") is not True or concept.get("defaultProduct") is not None
             or concept.get("products") != [] or concept.get("platforms") not in (None, [], ["PS5"])):
         return None
@@ -309,8 +317,11 @@ def _price(product, ctas):
     return {"currency": "TWD", "status": status, "regular_cents": base, "final_cents": final, "discount_ends_at": ends}
 
 
-def parse_store_metadata(html, url, name_en):
-    """Read only the page's exact product caches; reject conflicts and editions."""
+def parse_store_metadata(html, url, name_en, aliases=()):
+    """Read only the page's exact product caches; reject conflicts and editions.
+
+    aliases: IGDB's English alternative names, for Sony's fixed English name only;
+    the store's displayed name must still be IGDB's own."""
     safe = official_url(url)
     if not safe or urlsplit(safe).hostname != "store.playstation.com" or not isinstance(name_en, str):
         return None
@@ -385,13 +396,13 @@ def parse_store_metadata(html, url, name_en):
                   and _title_matches(row["name"], name_en)
                   and (not match[5] or row.get("concept_ref") == "Concept:" + match[5])]
     if not products:
-        return _concept_release(parser, documents, match, name_en, region)
+        return _concept_release(parser, documents, match, name_en, region, aliases)
     if len(candidates) != 1:
         return None
     product = candidates[0]
     if (not product or not isinstance(product.get("name"), str)
             or not _title_matches(product["name"], name_en)
-            or (product.get("invariantName") and _normalize(product["invariantName"]) != _normalize(name_en))
+            or (product.get("invariantName") and _normalize(product["invariantName"]) not in _known_names(name_en, aliases))
             or not isinstance(product.get("platforms"), list) or "PS5" not in product["platforms"]
             or product.get("topCategory") not in {None, "GAME"}
             or product.get("type") not in {None, "GAME"}
@@ -537,7 +548,8 @@ class PlayStationStoreClient:
                                 taiwan_results.append("unconfirmed" if kind == "missing" else "unavailable")
                             continue
                         try:
-                            found = parse_store_metadata(page, url, game["name"])
+                            found = parse_store_metadata(page, url, game["name"], [
+                                row.get("name") for row in game.get("alternative_names") or [] if isinstance(row, dict)])
                         except (ValueError, TypeError, AttributeError, RecursionError):
                             found = None
                         if found:

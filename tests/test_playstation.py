@@ -152,6 +152,20 @@ def test_investigation_uses_exact_id_regional_request_caches_and_never_mutates_s
     assert report["games"]["igdb:124"]["evidence"]["product_id"] == PRODUCT
 
 
+def test_sonys_fixed_english_name_may_be_one_of_igdbs_aliases():
+    product = metadata(name="Attack on Titan 3 (Simplified Chinese, English)", invariantName="A.O.T. 3")
+    assert ps.parse_store_metadata(html(product), URL, "Attack on Titan 3") is None
+    assert ps.parse_store_metadata(html(product), URL, "Attack on Titan 3", ["A.O.T. 3"])["product_id"] == PRODUCT
+    # The displayed name must still be IGDB's own.
+    other = metadata(name="A.O.T. 3 (English)", invariantName="A.O.T. 3")
+    assert ps.parse_store_metadata(html(other), URL, "Attack on Titan 3", ["A.O.T. 3"]) is None
+    # The investigation passes IGDB's alternative names.
+    session = Session([Response(html(product))])
+    report = ps.PlayStationStoreClient(session).investigate([game(
+        name="Attack on Titan 3", alternative_names=[{"name": "A.O.T. 3", "comment": "Abbreviation"}])])
+    assert report["games"]["igdb:123"]["status"] == "confirmed_product"
+
+
 def test_hong_kong_fallback_remains_hong_kong_evidence():
     hk_url = URL.replace("en-tw", "en-hk")
     session = Session([Response(status=404), Response(html(locale="en-hk"), url=hk_url)])

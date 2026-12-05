@@ -138,7 +138,20 @@ def test_cadence(checked, release, today, due):
 def test_a_released_concept_has_no_price_to_read_again():
     concept = state(checked="2027-03-02T03:00:00Z", evidence=evidence(product_id=None, concept_id="10000001"))
     assert not S.is_due(concept, game(), date(2027, 3, 2), date(2027, 3, 5))
-    assert not S.is_due(state(checked="2027-03-02T03:00:00Z", evidence=None), game(), date(2027, 3, 2), date(2027, 3, 5))
+
+
+def test_a_version_the_store_has_not_confirmed_is_checked_daily_for_a_week_after_release():
+    def due(checked, release, today):
+        return S.is_due(state(checked=checked, evidence=None), game(), release, today)
+    release = date(2027, 3, 2)
+    assert due("2027-03-02T03:00:00Z", release, date(2027, 3, 3))      # the day after
+    assert not due("2027-03-05T03:00:00Z", release, date(2027, 3, 5))  # checked today
+    assert due("2027-03-08T03:00:00Z", release, date(2027, 3, 9))      # day 7
+    assert not due("2027-03-09T03:00:00Z", release, date(2027, 3, 10))  # day 8: done
+    # Until 2026-12-05 a version was checked once after release: one more check within 30 days.
+    assert due("2026-11-13T03:00:00Z", date(2026, 11, 12), date(2026, 12, 5))
+    assert not due("2026-12-05T03:00:00Z", date(2026, 11, 12), date(2026, 12, 6))
+    assert not due("2026-10-13T03:00:00Z", date(2026, 10, 12), date(2026, 12, 5))  # over 30 days
 
 
 def test_a_changed_igdb_link_is_checked_at_once():
