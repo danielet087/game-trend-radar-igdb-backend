@@ -349,3 +349,36 @@ def test_invalid_language_registry_preserves_existing_outputs_before_api_calls(t
                  "--nintendo-languages", str(path)]) == 1
     assert (output / "nintendo_upcoming.json").read_text() == old
     assert json.loads((output / "nintendo_refresh_status.json").read_text())["reason"] == "invalid_nintendo_language_registry"
+
+
+def test_a_taiwan_products_demo_and_early_edition_are_published_and_rebuilt_by_the_gate():
+    from copy import deepcopy
+    from scripts.publish import FILES, PublishError, validate_bundle
+    demo_id, deluxe_id = "HP0001-PPSA99999_00-DEMO000000000000", "HP0001-PPSA12345_00-DELUXE0000000000"
+    page = "https://store.playstation.com/zh-hant-tw/product/"
+    raw = ps5_game(2)
+    api = Client([{"count": 1}, [{"id": 5, "game": 2, "platform": 167}], {"count": 1}, [raw]])
+    extras = {"demo": {"product_id": demo_id, "title": "Game 2 DEMO", "source_url": page + demo_id,
+                       "released_at": "2026-10-01T16:00:00Z"},
+              "early_access": {"product_id": deluxe_id, "edition": "數位豪華版", "title": "Game 2 數位豪華版",
+                               "source_url": page + deluxe_id, "starts_at": "2027-02-26T16:00:00Z"}}
+    class Store:
+        def investigate(self, games):
+            return {"request_count": 3, "games": {"igdb:2": taiwan_result(games[0], **extras)}}
+    master, public, status = collect(api, start=date(2026, 10, 4), checked_at="2026-10-04T03:00:00Z",
+                                     playstation_client=Store())
+    [row] = public["games"]
+    assert row["platform_demos"] == {"PS5": {"title": "Game 2 DEMO", "url": page + demo_id,
+                                             "released_at": "2026-10-01T16:00:00Z", "source": "PlayStation Store 台灣",
+                                             "checked_at": "2026-10-04T03:00:00Z"}}
+    assert row["platform_early_access"]["PS5"]["starts_at"] == "2027-02-26T16:00:00Z"
+    assert row["platform_early_access"]["PS5"]["release_time_utc"] == "2027-03-01T16:00:00Z"
+    now = datetime(2026, 10, 4, 3, 30, tzinfo=timezone.utc)
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=now)
+    for forge in (lambda m, p: p["platform_demos"]["PS5"].update(released_at="2026-09-01T16:00:00Z"),
+                  lambda m, p: p["platform_early_access"]["PS5"].update(starts_at="2027-02-01T16:00:00Z"),
+                  lambda m, p: m["official_store"]["PS5"]["evidence"]["early_access"].update(starts_at="2027-03-02T00:00:00Z")):
+        bundle = deepcopy((master, public, status))
+        forge(bundle[0]["games"]["igdb:2"], bundle[1]["games"][0])
+        with pytest.raises(PublishError):
+            validate_bundle(dict(zip(FILES, bundle)), now=now)

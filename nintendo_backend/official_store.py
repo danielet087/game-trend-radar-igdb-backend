@@ -26,12 +26,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+import re
 from zoneinfo import ZoneInfo
 
 from .languages import LANGUAGE_NAMES, support_entry
 from . import nintendo_eshop, nintendo_schedule, nintendo_taiwan, nintendo_taiwan_search
-from .playstation import (concept_id as sony_concept_id, official_url as playstation_url,
-                          product_id as sony_product_id, taiwan_store_urls)
+from .playstation import (PRODUCT_ID, concept_id as sony_concept_id, official_url as playstation_url,
+                          product_id as sony_product_id, product_page_url, taiwan_store_urls)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 FIELD = "official_store"
@@ -127,8 +128,37 @@ def public_price(price, checked_at, now, source, source_url):
     return result
 
 
+def _valid_title(value, limit=500):
+    return isinstance(value, str) and 0 < len(value.strip()) <= limit
+
+
+def valid_demo(value):
+    """The game's free PS5 demo on the Taiwan store, normalized; None when anything is off."""
+    if (not isinstance(value, dict) or set(value) != {"product_id", "title", "source_url", "released_at"}
+            or not isinstance(value["product_id"], str) or not re.fullmatch(PRODUCT_ID, value["product_id"])
+            or value["source_url"] != product_page_url(value["product_id"]) or not _valid_title(value["title"])
+            or _stamp(value["released_at"]) is None):
+        return None
+    return dict(value)
+
+
+def valid_early_access(value, release_time_utc):
+    """An edition that opens before the game's own release time, normalized; None when anything is off."""
+    release = _stamp(release_time_utc)
+    if (not isinstance(value, dict) or set(value) != {"product_id", "edition", "title", "source_url", "starts_at"}
+            or not isinstance(value["product_id"], str) or not re.fullmatch(PRODUCT_ID, value["product_id"])
+            or value["source_url"] != product_page_url(value["product_id"]) or not _valid_title(value["title"])
+            or (value["edition"] is not None and not _valid_title(value["edition"], 120))
+            or _stamp(value["starts_at"]) is None or release is None or not _stamp(value["starts_at"]) < release):
+        return None
+    return dict(value)
+
+
 def valid_evidence(value):
-    """A Taiwan store item's verified data, normalized; None when anything is off."""
+    """A Taiwan store item's verified data, normalized; None when anything is off.
+
+    A product's demo and early-play edition (2026-12-05) come along when they
+    hold up; one that does not is left out."""
     if not isinstance(value, dict) or value.get("region") != "taiwan":
         return None
     url = playstation_url(value.get("source_url"), region="taiwan")
@@ -166,6 +196,28 @@ def valid_evidence(value):
     if price is not None and (concept or not (price := valid_price(price, "TWD"))):
         return None
     result["price"] = price
+    if product and value.get("demo") is not None and (demo := valid_demo(value["demo"])):
+        result["demo"] = demo
+    if (product and value.get("early_access") is not None
+            and (early := valid_early_access(value["early_access"], result["release_time_utc"]))):
+        result["early_access"] = early
+    return result
+
+
+def _resolved_extras(evidence, previous):
+    """A demo or edition whose own page was not read today: the one stored for
+    that product stands in; without it, there is none."""
+    if not isinstance(evidence, dict):
+        return evidence
+    result = dict(evidence)
+    for field in ("demo", "early_access"):
+        item = result.get(field)
+        if isinstance(item, dict) and item.get("unread"):
+            stored = (previous or {}).get(field)
+            if isinstance(stored, dict) and stored.get("product_id") == item.get("product_id"):
+                result[field] = deepcopy(stored)
+            else:
+                result.pop(field)
     return result
 
 
@@ -537,7 +589,7 @@ def merge(state, game, report, checked_at):
              "attempted_at": checked_at, "request_url": previous.get("request_url"),
              "evidence": deepcopy(previous.get("evidence")), "confirmed_at": previous.get("confirmed_at")}
     if taiwan["outcome"] == "confirmed":
-        evidence = valid_evidence(taiwan.get("evidence"))
+        evidence = valid_evidence(_resolved_extras(taiwan.get("evidence"), previous.get("evidence")))
         entry.update(request_url=taiwan.get("url") if evidence else None, evidence=evidence,
                      confirmed_at=checked_at if evidence else None)
     elif taiwan["outcome"] in ANSWERS:
@@ -653,6 +705,27 @@ def platform_prices(state, checked_at):
         if row:
             result[platform] = row
     return result
+
+
+def platform_demos(state, checked_at):
+    """The game's free PS5 demo while its Taiwan product is current: {"PS5": row} or {}."""
+    evidence, confirmed = current_evidence(state, checked_at)
+    demo = (evidence or {}).get("demo")
+    if not demo:
+        return {}
+    return {"PS5": {"title": demo["title"], "url": demo["source_url"], "released_at": demo["released_at"],
+                    "source": SOURCE_NAME, "checked_at": confirmed}}
+
+
+def platform_early_access(state, checked_at):
+    """The PS5 edition that plays early while its Taiwan product is current: {"PS5": row} or {}."""
+    evidence, confirmed = current_evidence(state, checked_at)
+    early = (evidence or {}).get("early_access")
+    if not early:
+        return {}
+    return {"PS5": {"edition": early["edition"], "title": early["title"], "url": early["source_url"],
+                    "starts_at": early["starts_at"], "release_time_utc": evidence["release_time_utc"],
+                    "source": SOURCE_NAME, "checked_at": confirmed}}
 
 
 def summary(states, report, catalog_rows, due_count, checked_at):

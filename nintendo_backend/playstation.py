@@ -4,6 +4,15 @@ Only official Taiwan/Hong Kong metadata for the same English game identity and
 native PS5 version is usable. A store listing does not establish exclusivity.
 The client never writes trusted registries; Taiwan evidence is adopted by
 official_store, which keeps it current. Hong Kong evidence stays review material.
+
+Since 2026-12-05 (the owner: 進擊的巨人３'s store page has a DEMO and a Digital
+Deluxe Edition that plays 72 hours early), a confirmed Taiwan product also
+brings the game's free PS5 demo and an edition that plays early, when the
+page's own data lists them for the same concept: a DEMO product, and a premium
+edition whose features say it plays early (3-Day Early Access, 搶先暢享). Each
+one's own Taiwan product page (zh-hant-tw, one request each, in the same page
+budget) gives its time: when the demo went up, and when the edition opens (only
+an edition opening before the game's own release time plays early).
 """
 from __future__ import annotations
 
@@ -252,6 +261,95 @@ def _concept_release(parser, documents, match, name_en, region, aliases=()):
 
 
 _PRICE_CTAS = {"ADD_TO_CART", "PREORDER", "PURCHASE"}
+# An edition feature saying it plays before the release: 3-Day Early Access, 搶先暢享(發售前72小時).
+_EARLY_FEATURE = re.compile(r"\bearly\b|搶先|提前|先行", re.I)
+MAX_EXTRAS = 3
+
+
+def _ps5(row):
+    return isinstance(row.get("platforms"), list) and "PS5" in row["platforms"]
+
+
+def _is_demo(row):
+    return row.get("storeDisplayClassification") == "DEMO" and row.get("topCategory") in (None, "DEMO") and _ps5(row)
+
+
+def _plays_early(row):
+    edition = row.get("edition") or {}
+    features = edition.get("features")
+    return ((row.get("storeDisplayClassification") == "PREMIUM_EDITION" or edition.get("type") == "PREMIUM")
+            and row.get("topCategory") in (None, "GAME") and _ps5(row) and isinstance(features, list)
+            and any(isinstance(feature, str) and _EARLY_FEATURE.search(feature) for feature in features))
+
+
+def _siblings(documents, concept_ref, product_id):
+    """The other products of the game's concept in the page's own data (a concept
+    page lists them, a product page's editions and demo too), merged by ID."""
+    rows = {}
+    for document in documents:
+        for key, row in document["cache"].items():
+            if (not key.startswith("Product:") or not isinstance(row, dict) or row.get("id") == product_id
+                    or not isinstance(row.get("id"), str) or not re.fullmatch(PRODUCT_ID, row["id"])
+                    or key != "Product:" + row["id"]):
+                continue
+            merged = rows.setdefault(row["id"], {"id": row["id"]})
+            concept = row.get("concept")
+            if isinstance(concept, dict) and isinstance(concept.get("__ref"), str):
+                merged["concept_ref"] = concept["__ref"]
+            for field in ("storeDisplayClassification", "topCategory", "platforms"):
+                if field in row:
+                    merged[field] = deepcopy(row[field])
+            if isinstance(row.get("edition"), dict):
+                edition = merged.setdefault("edition", {})
+                edition.update({field: deepcopy(value) for field, value in row["edition"].items()
+                                if field in {"name", "type", "features"} and value is not None})
+    return [row for row in rows.values() if row.get("concept_ref") == concept_ref]
+
+
+def product_page_url(product):
+    """A product's Taiwan page, the one the site links."""
+    return "https://store.playstation.com/zh-hant-tw/product/" + product
+
+
+def parse_product_release(html, product):
+    """A product's own Taiwan page: {"name", "edition", "classification",
+    "release_time_utc"} for exactly that product, or None."""
+    parser = _StoreHTML()
+    parser.feed(html)
+    found = {}
+    for script in parser.scripts:
+        try:
+            document = json.loads(script)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if (not isinstance(document, dict) or not isinstance(document.get("cache"), dict)
+                or not isinstance(document.get("args"), dict) or document["args"].get("productId") != product
+                or (document.get("overrides") or {}).get("locale") != "zh-hant-tw"):
+            continue
+        row = document["cache"].get("Product:" + product)
+        if not isinstance(row, dict) or row.get("id") != product:
+            continue
+        values = {"name": row.get("name"), "classification": row.get("storeDisplayClassification"),
+                  "release": row.get("releaseDate"),
+                  "edition": (row.get("edition") or {}).get("name") if isinstance(row.get("edition"), dict) else None}
+        for field, value in values.items():
+            if value is None:
+                continue
+            if field in found and found[field] != value:
+                return None
+            found[field] = value
+    if not isinstance(found.get("name"), str) or not 0 < len(found["name"].strip()) <= 500:
+        return None
+    try:
+        stamp = datetime.fromisoformat(found["release"].replace("Z", "+00:00"))
+    except (AttributeError, KeyError, ValueError):
+        return None
+    if stamp.utcoffset() is None:
+        return None
+    edition = found.get("edition")
+    return {"name": found["name"].strip(), "classification": found.get("classification"),
+            "edition": edition.strip() if isinstance(edition, str) and 0 < len(edition.strip()) <= 120 else None,
+            "release_time_utc": stamp.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
 
 
 def _cta_rows(documents):
@@ -413,6 +511,16 @@ def parse_store_metadata(html, url, name_en, aliases=()):
     public_url = "https://store.playstation.com/" + ("zh-hant-tw" if region == "taiwan" else "zh-hant-hk") + "/product/" + product["id"]
     result = {"product_id": product["id"], "official_title": product["name"],
               "region": region, "source_url": public_url, "supported_languages": [], "complete": False}
+    if region == "taiwan" and product.get("concept_ref"):
+        # The game's free demo and an edition that plays early; their times come
+        # from their own pages (PlayStationStoreClient.investigate).
+        others = _siblings(documents, product["concept_ref"], product["id"])
+        demos = [row["id"] for row in others if _is_demo(row)]
+        if len(demos) == 1:
+            result["demo"] = {"product_id": demos[0]}
+        early = sorted(row["id"] for row in others if _plays_early(row))
+        if early:
+            result["early_access"] = [{"product_id": product_id} for product_id in early[:MAX_EXTRAS]]
     if region == "taiwan" and (price := _price(product, _cta_rows(documents))):
         result["price"] = price
     release = product.get("releaseDate")
@@ -485,6 +593,48 @@ def taiwan_store_urls(game):
     return urls
 
 
+def _instant(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp if stamp.utcoffset() is not None else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def resolve_extras(found, read):
+    """The confirmed product's demo and early-play edition with their times, from
+    their own pages (read(url) -> the page or None). A page not read today leaves
+    {"product_id", "unread": True} for the stored one to stand in (official_store)."""
+    result = dict(found)
+    demo = found.get("demo")
+    if isinstance(demo, dict):
+        url = product_page_url(demo["product_id"])
+        page = read(url)
+        info = parse_product_release(page, demo["product_id"]) if page is not None else None
+        result["demo"] = ({"product_id": demo["product_id"], "unread": True} if page is None
+                          else {"product_id": demo["product_id"], "title": info["name"], "source_url": url,
+                                "released_at": info["release_time_utc"]}
+                          if info and info["classification"] == "DEMO" else None)
+    early = found.get("early_access")
+    if isinstance(early, list):
+        release, options, unread = _instant(found.get("release_time_utc")), [], []
+        for item in early:
+            url = product_page_url(item["product_id"])
+            page = read(url)
+            if page is None:
+                unread.append(item["product_id"])
+                continue
+            info = parse_product_release(page, item["product_id"])
+            # It plays early only when it opens before the game's own release time.
+            if (info and info["classification"] not in {None, "DEMO"} and release
+                    and _instant(info["release_time_utc"]) < release):
+                options.append({"product_id": item["product_id"], "edition": info["edition"], "title": info["name"],
+                                "source_url": url, "starts_at": info["release_time_utc"]})
+        result["early_access"] = (min(options, key=lambda row: (row["starts_at"], row["product_id"])) if options
+                                  else {"product_id": unread[0], "unread": True} if unread else None)
+    return result
+
+
 class PlayStationStoreClient:
     """Investigate linked products without unauthenticated search or retries."""
     def __init__(self, session=None):
@@ -496,6 +646,30 @@ class PlayStationStoreClient:
     def investigate(self, games):
         started = time.monotonic()
         pages, cache, result, rate_limited = 0, {}, {}, False
+
+        def extra_page(url):
+            """A demo's or an edition's own page, in the same budget: its text, or None."""
+            nonlocal pages, rate_limited
+            if url not in cache:
+                remaining = DEADLINE_SECONDS - (time.monotonic() - started)
+                if rate_limited or remaining <= 0 or pages >= MAX_PAGES:
+                    return None
+                pages += 1
+                try:
+                    response = self.session.get(url, timeout=min(TIMEOUT_SECONDS, remaining), allow_redirects=False)
+                    if response.status_code == 429:
+                        rate_limited = True
+                        cache[url] = ("error", None)
+                    elif (response.status_code != 200 or len(response.content) > MAX_HTML_BYTES
+                          or official_url(response.url) != url):
+                        cache[url] = ("missing" if response.status_code in _MISSING else "error", None)
+                    else:
+                        cache[url] = ("page", response.text)
+                except (requests.RequestException, ValueError, UnicodeError):
+                    cache[url] = ("error", None)
+            kind, page = cache[url]
+            # A product page that is gone is read: no demo or edition there.
+            return "" if kind == "missing" else page
         try:
             for game in games:
                 if (not isinstance(game, dict) or type(game.get("id")) is not int or not isinstance(game.get("name"), str)
@@ -562,6 +736,8 @@ class PlayStationStoreClient:
                             taiwan_results.append("unconfirmed")
                     if found or rate_limited:
                         break
+                if found and found.get("region") == "taiwan" and (found.get("demo") or found.get("early_access")):
+                    found = resolve_extras(found, extra_page)
                 outcome = ("confirmed" if "confirmed" in taiwan_results else taiwan_stop if taiwan_stop
                            else "no_url" if not taiwan_urls else "unavailable" if "unavailable" in taiwan_results
                            else "unconfirmed")

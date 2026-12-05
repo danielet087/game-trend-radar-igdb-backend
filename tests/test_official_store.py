@@ -258,3 +258,59 @@ def test_a_released_games_day_stays_when_a_price_check_finds_no_item():
     assert gone["confirmed_at"] == "2027-03-02T03:00:00Z" and gone["checked_at"] == "2027-03-05T03:00:00Z"
     again = S.merge(final, game(), report(found=evidence(price={**PRICE, "final_cents": 99000})), "2027-03-05T03:00:00Z")["PS5"]
     assert again["evidence"]["price"]["final_cents"] == 99000 and again["confirmed_at"] == "2027-03-05T03:00:00Z"
+
+
+DEMO = "HP0001-PPSA99999_00-DEMO000000000000"
+DELUXE = "HP0001-PPSA12345_00-DELUXE0000000000"
+
+
+def demo(**changes):
+    return {"product_id": DEMO, "title": "A game DEMO", "released_at": "2027-02-14T16:00:00Z",
+            "source_url": "https://store.playstation.com/zh-hant-tw/product/" + DEMO, **changes}
+
+
+def early(**changes):
+    return {"product_id": DELUXE, "edition": "數位豪華版", "title": "A game 數位豪華版", "starts_at": "2027-02-26T16:00:00Z",
+            "source_url": "https://store.playstation.com/zh-hant-tw/product/" + DELUXE, **changes}
+
+
+def test_a_products_demo_and_early_edition_come_along_when_they_hold_up():
+    kept = S.valid_evidence(evidence(demo=demo(), early_access=early()))
+    assert kept["demo"] == demo() and kept["early_access"] == early()
+    assert "demo" not in S.valid_evidence(evidence()) and S.valid_evidence(evidence(early_access=early(edition=None)))
+    for changes in ({"demo": demo(source_url=PUBLIC)}, {"demo": demo(released_at="2027-02-14")},
+                    {"demo": demo(extra=1)}, {"demo": demo(product_id="bad")}, {"demo": demo(title="")},
+                    {"early_access": early(starts_at="2027-03-01T16:00:00Z")},  # Not before the game's own time.
+                    {"early_access": early(edition="x" * 121)}, {"early_access": early(source_url=PUBLIC)}):
+        checked = S.valid_evidence(evidence(**changes))
+        assert checked and "demo" not in checked and "early_access" not in checked, changes
+    # No release time, no early play.
+    assert "early_access" not in S.valid_evidence(evidence(early_access=early(), release_time_utc=None, date=None))
+
+
+def test_a_demo_or_edition_not_read_today_keeps_the_stored_one_for_that_product():
+    previous = state(evidence=evidence(demo=demo(), early_access=early()))
+    unread = evidence(demo={"product_id": DEMO, "unread": True}, early_access={"product_id": DELUXE, "unread": True})
+    merged = S.merge(previous, game(), report(found=unread), "2026-10-05T03:00:00Z")
+    assert merged["PS5"]["evidence"]["demo"] == demo() and merged["PS5"]["evidence"]["early_access"] == early()
+    other = evidence(demo={"product_id": "HP0001-PPSA99999_00-DEMO000000000001", "unread": True})
+    merged = S.merge(previous, game(), report(found=other), "2026-10-05T03:00:00Z")
+    assert "demo" not in merged["PS5"]["evidence"] and "early_access" not in merged["PS5"]["evidence"]
+    assert "demo" not in S.merge(None, game(), report(found=unread), CHECKED)["PS5"]["evidence"]
+
+
+def test_the_demo_and_early_edition_are_published_while_the_product_is_current():
+    current = state(evidence=evidence(demo=demo(), early_access=early()))
+    assert S.platform_demos(current, CHECKED) == {"PS5": {
+        "title": "A game DEMO", "url": demo()["source_url"], "released_at": "2027-02-14T16:00:00Z",
+        "source": S.SOURCE_NAME, "checked_at": CHECKED}}
+    assert S.platform_early_access(current, CHECKED) == {"PS5": {
+        "edition": "數位豪華版", "title": "A game 數位豪華版", "url": early()["source_url"],
+        "starts_at": "2027-02-26T16:00:00Z", "release_time_utc": "2027-03-01T16:00:00Z",
+        "source": S.SOURCE_NAME, "checked_at": CHECKED}}
+    stale = "2026-10-19T03:00:01Z"
+    assert S.platform_demos(current, stale) == {} and S.platform_early_access(current, stale) == {}
+    assert S.platform_demos(state(), CHECKED) == {} and S.platform_early_access(None, CHECKED) == {}
+    row = normalize_game(game(), START, END, CHECKED, store_state=current)
+    assert row["platform_demos"]["PS5"]["released_at"] == "2027-02-14T16:00:00Z"
+    assert row["platform_early_access"]["PS5"]["edition"] == "數位豪華版"

@@ -351,6 +351,8 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               "playstation_url": playstation_urls[0] if playstation_urls else None,
               "platform_urls": dict(sorted(platform_urls.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
               "platform_prices": official_store.platform_prices(store, checked_at),
+              "platform_demos": official_store.platform_demos(store, checked_at),
+              "platform_early_access": official_store.platform_early_access(store, checked_at),
               "game_type": game_type, "content_screening": screening,
               "sexual_content_screened": screening["status"] == "screened", "calendar_eligible": not reasons,
               "eligibility_reasons": reasons, "possible_in_window": bool(possible), "checked_at": checked_at,
