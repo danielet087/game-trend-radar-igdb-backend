@@ -39,7 +39,11 @@ def products(*items):
 
 
 def test_only_full_games_on_switch_hardware_with_an_exact_day_are_products():
-    assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID}
+    assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID,
+                                    "code": None}
+    assert J.parse_item(item(icode="bvg3a"))["code"] == "BVG3A"
+    for code in ("BVG3", "BVG3AA", "BV-3A", 12345):
+        assert J.parse_item(item(icode=code))["code"] is None
     for sform, platform in (("HAC_DL", "NS"), ("HAC_CARD", "NS"), ("BEE_DL", "NS2"), ("BEE_DOWNLOADABLE", "NS2"),
                             ("BEE_CARD", "NS2")):
         assert J.parse_item(item(sform=sform, hard="1_HAC" if platform == "NS" else "05_BEE"))["platform"] == platform
@@ -102,6 +106,31 @@ def test_a_version_with_several_days_needs_igdb_to_choose_and_old_products_never
     assert J.match(raw, {}, pair, {"NS": None}, TODAY)["NS"]["nsuid"] == NSUID
 
 
+def test_a_software_code_finds_the_version_before_names():
+    hela = game(name="Hela: of Mice & Magic", game_localizations=[], alternative_names=[])
+    found = products(item(title="Hela：ちいさなねずみと魔法の森", hard="05_BEE", sform="BEE_DOWNLOADABLE", day="2026.12.1",
+                          dsdate="2026-12-01 00:00:00", icode="AA2RB"))
+    assert J.match(hela, {}, found, {"NS2": date(2026, 12, 1)}, TODAY) == {}
+    # The US code is AA2RA: the same software (its first four characters), Japan's version.
+    assert J.match(hela, {}, found, {"NS2": date(2026, 12, 1)}, TODAY, {"AA2RA"}) == {
+        "NS2": {"title": "Hela：ちいさなねずみと魔法の森", "date": "2026-12-01", "nsuid": NSUID, "code": "AA2RB"}}
+    # An exact code comes before the same software's other version.
+    two = products(item(title="Version B", icode="AA2RB", nsuid=NSUID_2),
+                   item(title="Version A", icode="AA2RA", day="2026.8.6", dsdate="2026-08-06 00:00:00"))
+    assert J.match(hela, {}, two, {"NS": None}, TODAY, {"AA2RA"})["NS"]["title"] == "Version A"
+    # Among one code's products of the day, the game's name, else the shortest title (not its Deluxe Edition).
+    deluxe = products(item(title="ほの暮しの庭 デジタルデラックスエディション", icode="BVG3A", nsuid=NSUID_2),
+                      item(title="ほの暮しの庭 Plus", icode="BVG3A"))
+    assert J.match(game(), {}, deluxe, {"NS": None}, TODAY, {"BVG3A"})["NS"]["title"] == "ほの暮しの庭 Plus"
+    named = products(item(title="ほの暮しの庭 デラックス", icode="BVG3A", nsuid=NSUID_2), item(icode="BVG3A"))
+    assert J.match(game(), {}, named, {"NS": None}, TODAY, {"BVG3A"})["NS"]["title"] == "ほの暮しの庭"
+    # A code that finds products of several days IGDB cannot choose between gives way to the names.
+    days = products(item(title="Other", icode="BVG3A", nsuid=NSUID_2, day="2026.9.1", dsdate="2026-09-01 00:00:00"),
+                    item(title="Other 2", icode="BVG3A", nsuid="70010000000003"), item(title="ほの暮しの庭", nsuid=None, sctg=None))
+    assert J.match(game(), {}, days, {"NS": None}, TODAY, {"BVG3A"})["NS"] == {
+        "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": None}
+
+
 class Client:
     def __init__(self, replies):
         self.replies, self.names, self.request_count = replies, [], 0
@@ -158,6 +187,34 @@ def test_games_are_looked_up_every_three_days_daily_near_their_day_and_once_afte
     july = "2026-07-01T00:30:00Z"
     assert J.is_due(state(checked=july, attempted=july), date(2026, 7, 30), TODAY)
     assert not J.is_due(state(checked=yesterday, attempted=yesterday), date(2026, 7, 30), TODAY)
+    coded = {"product": {**entry(day="2026-07-30")["product"], "code": "BVG3A"}, "confirmed_at": yesterday}
+    assert not J.is_due(state(checked=yesterday, attempted=yesterday, NS=coded), date(2026, 7, 30), TODAY)
+
+
+def test_a_final_lookup_from_before_codes_is_repeated_once_where_codes_add_something():
+    before, after = "2026-12-04T00:30:00Z", "2026-12-05T08:30:00Z"
+    released = date(2026, 7, 30)
+    # A product found without its code: once more, for Nintendo Taiwan's match by code.
+    uncoded = {"NS": entry(day="2026-07-30", confirmed=before)}
+    assert J.is_due(state(checked=before, attempted=before, **uncoded), released, TODAY)
+    assert not J.is_due(state(checked=after, attempted=after, **uncoded), released, TODAY)
+    # Nothing found: once more only if the game has codes to look for.
+    assert not J.is_due(state("unconfirmed", checked=before, attempted=before), released, TODAY)
+    assert J.is_due(state("unconfirmed", checked=before, attempted=before), released, TODAY, {"BVG3A"})
+    assert not J.is_due(state("unconfirmed", checked=after, attempted=after), released, TODAY, {"BVG3A"})
+
+
+def test_the_products_codes_are_kept_and_given_for_taiwans_match():
+    raw = game()
+    found = {"NS": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID, "code": "BVG3A"},
+             "NS2": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID_2}}
+    merged = J.merge(None, raw, {"status": "ok", "found": found}, CHECKED)
+    kept = J.validated_state(raw, merged, CHECKED)
+    assert kept["NS"]["product"]["code"] == "BVG3A" and "code" not in kept["NS2"]["product"]
+    assert J.codes(kept) == {"BVG3A"} and J.codes(None) == set()
+    for code in ("BVG3", "bvg3a", None, 1):
+        forged = J.merge(None, raw, {"status": "ok", "found": {"NS": {**found["NS"], "code": code}}}, CHECKED)
+        assert "NS" not in (J.validated_state(raw, forged, CHECKED) or {})
 
 
 def test_an_answer_replaces_the_days_and_no_answer_keeps_them():

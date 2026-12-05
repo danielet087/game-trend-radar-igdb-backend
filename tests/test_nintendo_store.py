@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nintendo_backend import nintendo_japan as J, nintendo_taiwan_search as Q, official_store as S
+from nintendo_backend import nintendo_codes as C, nintendo_japan as J, nintendo_taiwan_search as Q, official_store as S
 from nintendo_backend.catalog import normalize_game
 from nintendo_backend.collect import collect
 from nintendo_backend.nintendo_schedule import HK_URL, TW_URL, parse_schedule
@@ -196,7 +196,7 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None, search=None):
+              games=None, search=None, codes=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -205,7 +205,7 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    nintendo_price_client=prices or Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}),
                    official_description_client=descriptions,
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
-                   nintendo_japan_client=japan, nintendo_search_client=search), pages
+                   nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -290,10 +290,10 @@ class Japan:
         return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
 
 
-def japan_item(title, day, nsuid="70010000999999"):
+def japan_item(title, day, nsuid="70010000999999", code="ABC2A"):
     year, month, date_ = (int(part) for part in day.split("-"))
     return {"title": title, "hard": "05_BEE", "sform": "BEE_DL", "sctg": "dl_soft", "sdate": f"{year}.{month}.{date_}",
-            "dsdate": day + " 00:00:00", "nsuid": nsuid}
+            "dsdate": day + " 00:00:00", "nsuid": nsuid, "icode": code}
 
 
 JAPAN_URL = "https://store-jp.nintendo.com/item/software/D70010000999999"
@@ -307,7 +307,8 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
     assert (release["date"], release["region"], release["official_source_url"], release["source_date"]) == (
         "2026-11-19", "japan", JAPAN_URL, "2026-11-11")
     assert games[1002]["releases"][0]["region"] == "worldwide"  # Not on Nintendo Japan: IGDB's day.
-    assert master["games"]["igdb:1001"][J.FIELD]["NS2"]["product"]["date"] == "2026-11-19"
+    assert master["games"]["igdb:1001"][J.FIELD]["NS2"]["product"] == {
+        "title": "Metaphor: ReFantazio", "date": "2026-11-19", "nsuid": "70010000999999", "code": "ABC2A"}
     assert J.FIELD not in games[1001]
     assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
     assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
@@ -431,3 +432,50 @@ def test_the_site_search_gives_a_download_only_game_its_taiwan_day_languages_and
     hero = next(row for row in public["games"] if row["igdb_id"] == 1003)
     assert hero["releases"][0]["date"] == "2026-11-30" and hero["platform_language_support"]["NS"]["checked_at"] == CHECKED
     assert status["nintendo_official"]["pages"][Q.SEARCH_URL]["status"] == "unavailable"
+
+
+PIXEL_US = "https://www.nintendo.com/us/store/products/pixel-hero-scramble-plus-switch/"
+
+
+class Codes:
+    """The US eShop pages: {url: read}."""
+    def __init__(self, reads=None):
+        self.reads, self.urls, self.request_count = reads or {}, [], 0
+
+    def read(self, url):
+        self.urls.append(url)
+        self.request_count += 1
+        return self.reads.get(url, {"status": "missing", "codes": []})
+
+
+def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
+    hero = pixel(name="Pixel Hero Scramble Plus", game_localizations=[], websites=[{"url": PIXEL_US}])
+    games = [metaphor(), ocarina(), hero]
+    (_, public, _), _ = collected(games=games, search=Search())
+    assert next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"][0]["region"] == "worldwide"
+    codes = Codes({PIXEL_US: {"status": "ok", "codes": ["HACPBQ4FA"]}})
+    (master, public, status), _ = collected(games=games, search=Search(), codes=codes)
+    row = next(row for row in public["games"] if row["igdb_id"] == 1003)
+    [release] = row["releases"]
+    assert (release["date"], release["region"], release["official_source_url"]) == ("2026-11-30", "taiwan", PIXEL_PAGE)
+    assert row["platform_language_support"]["NS"]["status"] == "confirmed"
+    assert master["games"]["igdb:1003"][C.FIELD] == {"igdb_id": 1003, "links": {PIXEL_US: {
+        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED}}}
+    assert C.FIELD not in row and codes.urls == [PIXEL_US]
+    assert status["nintendo_codes"] == {"source": C.SOURCE, "due_count": 1, "request_count": 1,
+                                        "outcomes": {"ok": 1}, "games_with_codes": 1}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # A stored read that does not hold up fails the rebuild. (The reads only steer the matching;
+    # what they found is the Taiwan evidence, checked on its own.)
+    bundle = deepcopy((master, public, status))
+    bundle[0]["games"]["igdb:1003"][C.FIELD]["links"][PIXEL_US].update(codes=["HACPBQ4F"])
+    with pytest.raises(PublishError):
+        validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+    # The next day the code is kept, not read again.
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    again = Codes()
+    (master, public, status), _ = collected(previous=master, checked_at=later, start=day, games=games,
+                                            search=Search(), codes=again)
+    assert again.urls == [] and status["nintendo_codes"]["due_count"] == 0
+    assert next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"][0]["region"] == "taiwan"
+    assert master["games"]["igdb:1003"][C.FIELD]["links"][PIXEL_US]["checked_at"] == CHECKED

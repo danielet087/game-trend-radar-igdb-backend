@@ -17,7 +17,7 @@ from .igdb import CollectionError
 from . import popularity
 from .languages import platform_editions, platform_language_support
 from .taiwan_releases import official_releases
-from . import nintendo_eshop, nintendo_japan, nintendo_official, official_store
+from . import nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_official, official_store
 
 PLATFORMS = {130: {"id": 130, "name": "Nintendo Switch", "code": "NS"},
              167: {"id": 167, "name": "PlayStation 5", "code": "PS5"},
@@ -198,7 +198,7 @@ def content_policy(game):
 
 def normalize_game(game, start: date, end: date, checked_at: str, *, previous=None, name_registry=None,
                    release_registry=None, language_registry=None, store_state=_FROM_PREVIOUS,
-                   japan_state=_FROM_PREVIOUS):
+                   japan_state=_FROM_PREVIOUS, code_state=_FROM_PREVIOUS):
     if not isinstance(game, dict) or type(game.get("id")) is not int or game["id"] <= 0:
         raise CollectionError("invalid_game_identity")
     hypes = game.get("hypes")
@@ -360,6 +360,11 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         result[official_store.FIELD] = store
     if japan:
         result[nintendo_japan.FIELD] = japan
+    # The software codes of the US eShop pages IGDB links today (nintendo_codes).
+    code_reads = nintendo_codes.validated_state(
+        game, (previous or {}).get(nintendo_codes.FIELD) if code_state is _FROM_PREVIOUS else code_state, checked_at)
+    if code_reads:
+        result[nintendo_codes.FIELD] = code_reads
     result.update(describe(game, previous=previous, official_candidates=description_candidates(
         game, language_registry=language_registry, release_registry=release_registry, name_registry=name_registry,
         nintendo=nintendo_official.description_candidates(game, products))))
@@ -454,9 +459,9 @@ def validate_retained_candidate(row, id_, checked_at):
 
 def build_documents(raw_games, *, start: date, checked_at: str, previous=None, source=None, name_registry=None,
                     release_registry=None, language_registry=None, retained_unavailable_ids=(), popscore=None,
-                    store_states=None, japan_states=None):
+                    store_states=None, japan_states=None, code_states=None):
     """store_states: this run's Taiwan store checks by game, japan_states its Nintendo Japan
-    lookups; other games keep their stored state."""
+    lookups, code_states its US eShop code reads; other games keep their stored state."""
     end = start + timedelta(days=365)
     prior_games = (previous or {}).get("games") or {}
     games = {}
@@ -470,7 +475,9 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
                                     store_state=(store_states[key] if store_states and key in store_states
                                                  else _FROM_PREVIOUS),
                                     japan_state=(japan_states[key] if japan_states and key in japan_states
-                                                 else _FROM_PREVIOUS))
+                                                 else _FROM_PREVIOUS),
+                                    code_state=(code_states[key] if code_states and key in code_states
+                                                else _FROM_PREVIOUS))
     retained_ids = list(retained_unavailable_ids)
     if (any(type(id_) is not int or id_ <= 0 for id_ in retained_ids)
             or len(set(retained_ids)) != len(retained_ids)):
@@ -497,7 +504,7 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
     for row in games.values():
         if row["calendar_eligible"]:
             public.append({key: deepcopy(value) for key, value in row.items()
-                           if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
+                           if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
     public.sort(key=lambda row: (min(r["date"] for r in row["releases"]), row["id"]))
     counts = {status: sum(row["popularity_status"] == status for row in games.values())
               for status in ("qualified", "observe", "below_threshold", "unknown")}
