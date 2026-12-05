@@ -18,12 +18,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
-from html import unescape
 from html.parser import HTMLParser
 import json
 import re
 import time
-import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -86,31 +84,41 @@ def concept_id(value):
     return _STORE_PATH.fullmatch(urlsplit(url).path)[5]
 
 
-def _normalize(value):
-    value = value.replace("™", "").replace("®", "").replace("©", "")
-    return "".join(c for c in unicodedata.normalize("NFKC", unescape(value)).casefold()
-                   if c.isalnum())
+def _trial_only(row, ctas):
+    """A free pass to play with a friend is listed as a full game but only
+    downloads as a trial (It Takes Two's Friend's Pass)."""
+    kinds = [ctas.get(ref["__ref"], {}).get("type") if isinstance(ctas.get(ref["__ref"]), dict) else None
+             for ref in row.get("webctas") or [] if isinstance(ref, dict) and isinstance(ref.get("__ref"), str)]
+    return bool(kinds) and all(kind == "DOWNLOAD_TRIAL" for kind in kinds)
 
 
-def _known_names(name_en, aliases=()):
-    """IGDB's name and its English alternative names: Sony's fixed English name
-    (invariantName) may be either (A.O.T. 3 for Attack on Titan 3), as the
-    description stage already accepts."""
-    names = {_normalize(value) for value in [name_en, *(aliases or ())] if isinstance(value, str)}
-    return names - {""}
+def _base_games(products, concept_ref, ctas):
+    """The products that are the game itself on PS5, by what the store says each one is.
 
-
-def _title_matches(title, name):
-    # Remove only a recognizable language-version suffix, never Deluxe, DLC,
-    # remaster or bundle labels that change the product identity.
-    suffix = re.search(r"\s*\(([^()]*)\)\s*$", title)
-    if suffix:
-        label = re.sub(r"\s+(?:Ver\.|Version)$", "", suffix[1], flags=re.I).strip()
-        parts = re.split(r"\s*[/,]\s*", label)
-        recognized = {value.casefold() for value in _LANGUAGES}
-        if parts and all(part.casefold() in recognized for part in parts):
-            title = title[:suffix.start()].strip()
-    return _normalize(title) == _normalize(name)
+    A full game in its standard edition: not a demo, an add-on, a premium
+    edition or a trial pass. A bundle in its standard edition counts only when
+    the concept sells no full game for PS5 (It Takes Two is sold as PS4 & PS5,
+    GTA VI and Rayman Legends Retold as PS5 bundles). Several left (an Asian and
+    a Japanese edition, a PS5 and a PS4 & PS5 one, GTA VI's Standard and
+    Ultimate): the one with a release time and a price here, then the one the
+    store calls standard, then the PS5-only one.
+    """
+    def standard(row):
+        edition = row.get("edition") if isinstance(row.get("edition"), dict) else {}
+        return (isinstance(row.get("platforms"), list) and "PS5" in row["platforms"]
+                and row.get("topCategory") in {None, "GAME"} and row.get("type") in {None, "GAME"}
+                and edition.get("type") in {None, "STANDARD"}
+                and (concept_ref is None or row.get("concept_ref") == concept_ref)
+                and not _trial_only(row, ctas))
+    found = [row for row in products.values() if standard(row) and row.get("storeDisplayClassification") == "FULL_GAME"]
+    if not found:
+        found = [row for row in products.values() if standard(row) and row.get("storeDisplayClassification") == "GAME_BUNDLE"]
+    for preferred in (lambda row: isinstance(row.get("releaseDate"), str) and _price(row, ctas) is not None,
+                      lambda row: (row.get("edition") or {}).get("type") == "STANDARD",
+                      lambda row: row.get("platforms") == ["PS5"]):
+        if len(found) > 1:
+            found = [row for row in found if preferred(row)] or found
+    return found
 
 
 class _StoreHTML(HTMLParser):
@@ -180,14 +188,16 @@ _LANGUAGES = {
     "Dutch": "nl", "Polish": "pl", "Czech": "cs", "Ukrainian": "uk",
     "Arabic": "ar", "Thai": "th", "Turkish": "tr", "Hungarian": "hu",
     "Swedish": "sv", "Danish": "da", "Finnish": "fi", "Norwegian": "no",
+    "Portuguese (Portugal)": "pt", "French (Belgium)": "fr", "French (Canada)": "fr", "Romanian": "ro",
+    "Bulgarian": "bg", "Greek": "el", "Indonesian": "id", "Vietnamese": "vi",
 }
 
 
-def _concept_release(parser, documents, match, name_en, region, aliases=()):
+def _concept_release(parser, documents, match, region):
     """Read an announced native concept only with a displayed UTC instant.
 
-    Some future games have no purchasable product yet. Their exact concept
-    cache, native version notice, and displayed time can still authenticate a
+    Some future games have no purchasable product yet. The concept IGDB links,
+    its native version notice and its displayed time can still authenticate a
     release instant. A date-only value or a generic site PS5 label cannot.
     """
     identity = match[5]
@@ -222,8 +232,7 @@ def _concept_release(parser, documents, match, name_en, region, aliases=()):
                 return None
             else:
                 concept[key] = deepcopy(value)
-    if (not isinstance(concept.get("name"), str) or not _title_matches(concept["name"], name_en)
-            or (concept.get("invariantName") and _normalize(concept["invariantName"]) not in _known_names(name_en, aliases))
+    if (not isinstance(concept.get("name"), str)
             or concept.get("isAnnounce") is not True or concept.get("defaultProduct") is not None
             or concept.get("products") != [] or concept.get("platforms") not in (None, [], ["PS5"])):
         return None
@@ -415,13 +424,15 @@ def _price(product, ctas):
     return {"currency": "TWD", "status": status, "regular_cents": base, "final_cents": final, "discount_ends_at": ends}
 
 
-def parse_store_metadata(html, url, name_en, aliases=()):
+def parse_store_metadata(html, url):
     """Read only the page's exact product caches; reject conflicts and editions.
 
-    aliases: IGDB's English alternative names, for Sony's fixed English name only;
-    the store's displayed name must still be IGDB's own."""
+    The store number IGDB links (a concept or a product) is the game: names are
+    not compared (the owner, 2026-12-05: 「就不用名稱對應 只用商品編號」). Within a
+    concept, the base PS5 game is the one the store classifies as the game itself
+    (_base_games)."""
     safe = official_url(url)
-    if not safe or urlsplit(safe).hostname != "store.playstation.com" or not isinstance(name_en, str):
+    if not safe or urlsplit(safe).hostname != "store.playstation.com":
         return None
     match = _STORE_PATH.fullmatch(urlsplit(safe).path)
     region = next(key for key, locales in _LOCALES.items() if match[1] in locales)
@@ -488,26 +499,13 @@ def parse_store_metadata(html, url, name_en, aliases=()):
                 if key in product and product[key] != value:
                     return None
                 product[key] = deepcopy(value)
-    # Concepts can contain premium editions and DLC. Match one precise base
-    # identity before reading date/languages; unrelated products stay unused.
-    candidates = [row for row in products.values() if isinstance(row.get("name"), str)
-                  and _title_matches(row["name"], name_en)
-                  and (not match[5] or row.get("concept_ref") == "Concept:" + match[5])]
+    # Concepts can contain premium editions, demos and DLC: one base game, or nothing.
     if not products:
-        return _concept_release(parser, documents, match, name_en, region, aliases)
-    if len(candidates) != 1:
+        return _concept_release(parser, documents, match, region)
+    candidates = _base_games(products, "Concept:" + match[5] if match[5] else None, _cta_rows(documents))
+    if len(candidates) != 1 or not isinstance(candidates[0].get("name"), str):
         return None
     product = candidates[0]
-    if (not product or not isinstance(product.get("name"), str)
-            or not _title_matches(product["name"], name_en)
-            or (product.get("invariantName") and _normalize(product["invariantName"]) not in _known_names(name_en, aliases))
-            or not isinstance(product.get("platforms"), list) or "PS5" not in product["platforms"]
-            or product.get("topCategory") not in {None, "GAME"}
-            or product.get("type") not in {None, "GAME"}
-            or product.get("storeDisplayClassification") != "FULL_GAME"
-            or product.get("edition", {}).get("name") not in {None, "", "Standard Edition"}
-            or product.get("edition", {}).get("type") not in {None, "STANDARD"}):
-        return None
     public_url = "https://store.playstation.com/" + ("zh-hant-tw" if region == "taiwan" else "zh-hant-hk") + "/product/" + product["id"]
     result = {"product_id": product["id"], "official_title": product["name"],
               "region": region, "source_url": public_url, "supported_languages": [], "complete": False}
@@ -722,8 +720,7 @@ class PlayStationStoreClient:
                                 taiwan_results.append("unconfirmed" if kind == "missing" else "unavailable")
                             continue
                         try:
-                            found = parse_store_metadata(page, url, game["name"], [
-                                row.get("name") for row in game.get("alternative_names") or [] if isinstance(row, dict)])
+                            found = parse_store_metadata(page, url)
                         except (ValueError, TypeError, AttributeError, RecursionError):
                             found = None
                         if found:
