@@ -23,6 +23,9 @@ def game(**changes):
     return row
 
 
+PLAYERS = {"local": 1, "online": 4}
+
+
 def evidence(**changes):
     row = {"product_id": PRODUCT, "concept_id": None, "official_title": "A game", "region": "taiwan",
            "source_url": PUBLIC, "supported_languages": ["zh-Hant", "en"], "complete": True,
@@ -321,12 +324,13 @@ def test_the_demo_and_early_edition_are_published_while_the_product_is_current()
 def test_checks_from_before_the_demo_and_aliases_are_repeated_once_for_upcoming_versions():
     before, after, today = "2026-12-05T07:24:23Z", "2026-12-05T09:00:00Z", date(2026, 12, 5)
     # Upcoming, or without a PS5 day: once more now, then the usual turns.
+    read = evidence(players=PLAYERS)  # Read with its player counts (PLAYERS_SINCE).
     for release in (date(2026, 12, 20), date(2027, 3, 2), None):
-        assert S.is_due(state(checked=before), game(), release, today)
-        assert not S.is_due(state(checked=after), game(), release, today)
+        assert S.is_due(state(checked=before, evidence=read), game(), release, today)
+        assert not S.is_due(state(checked=after, evidence=read), game(), release, today)
         assert S.is_due(state(checked=before, evidence=None, outcome="unconfirmed"), game(), release, today)
     # Released versions keep their own turns.
-    assert not S.is_due(state(checked=before), game(), date(2026, 10, 1), today)
+    assert not S.is_due(state(checked=before, evidence=read), game(), date(2026, 10, 1), today)
     # Before the change there was nothing to repeat.
     assert not S.is_due(state(checked="2026-11-29T03:00:00Z"), game(), date(2027, 3, 2), date(2026, 11, 30))
 
@@ -355,4 +359,30 @@ def test_versions_the_name_checks_left_unconfirmed_are_checked_once_by_store_num
         assert S.is_due(state(checked=before, evidence=None, outcome="unconfirmed"), game(), release, today)
         assert not S.is_due(state(checked=after, evidence=None, outcome="unconfirmed"), game(), release, today)
     # A confirmed version keeps its turns.
-    assert not S.is_due(state(checked=before), game(), date(2026, 10, 1), today)
+    assert not S.is_due(state(checked=before, evidence=evidence(players=PLAYERS)), game(), date(2026, 10, 1), today)
+
+
+def test_the_ps5_versions_play_mode_follows_its_store_notices():
+    rows = {"together": ({"local": 1, "online": 4}, "multiplayer"), "couch": ({"local": 4, "online": None}, "multiplayer"),
+            "alone": ({"local": 1, "online": None}, "single")}
+    for players, status in rows.values():
+        modes = S.platform_play_modes(state(evidence=evidence(players=players)), CHECKED)
+        assert modes == {"PS5": {"status": status, "local_players": players["local"], "online_players": players["online"],
+                                 "source": S.SOURCE_NAME, "source_url": PUBLIC, "checked_at": CHECKED}}
+    # Online only or unread: nothing; forged counts are not kept.
+    for players in ({"local": None, "online": 1}, None):
+        assert S.platform_play_modes(state(evidence=evidence(players=players)), CHECKED) == {}
+    for players in ({"local": 0, "online": 4}, {"local": "2", "online": None}, {"local": None, "online": None},
+                    {"local": 1}, {"local": 1, "online": 4, "couch": 2}):
+        assert "players" not in S.valid_evidence(evidence(players=players))
+    assert S.valid_evidence(evidence(players={"local": 1, "online": 4}))["players"] == {"local": 1, "online": 4}
+    # It reaches the page.
+    row = normalize_game(game(), START, END, CHECKED, store_state=state(evidence=evidence(players={"local": 1, "online": 4})))
+    assert row["platform_play_modes"]["PS5"]["status"] == "multiplayer"
+
+
+def test_a_confirmed_version_read_before_player_counts_is_checked_once_more():
+    before, after, today = "2026-12-05T13:10:00Z", "2026-12-05T15:40:00Z", date(2026, 12, 5)
+    for release in (date(2023, 11, 14), date(2026, 12, 20), None):
+        assert S.is_due(state(checked=before), game(), release, today)
+        assert not S.is_due(state(checked=after), game(), release, today)
