@@ -245,8 +245,13 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             if raw is not None and official_store.is_due(state, raw, release, today):
                 # Upcoming games first, the soonest first; then final checks of
                 # released games, the most recent first; never-answered games
-                # before others of the same day.
+                # before others of the same day. A PS5 version IGDB gives no day
+                # at all goes by the game's first day on the calendar (進擊的巨人３:
+                # 12/10); one whose day is outside the calendar keeps its place.
                 last = ((state or {}).get("PS5") or {}).get("checked_at") or ""
+                if release is None and not any(r.get("platform") == "PS5" and r.get("precision") == "day"
+                                               for r in row.get("release_records") or []):
+                    release = min((date.fromisoformat(r["date"]) for r in public["releases"]), default=None)
                 upcoming = release is not None and release >= today
                 distance = abs((release - today).days) if release else 0
                 due.append(((release is None, not upcoming, distance, bool(last), last,

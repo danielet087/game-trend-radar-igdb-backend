@@ -25,7 +25,7 @@ date can go stale, a store that is checked again cannot.
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import re
 from zoneinfo import ZoneInfo
 
@@ -51,6 +51,11 @@ RECHECK_DAYS_AFTER_RELEASE = 7
 # Before this day a version was checked once after its release, whatever it
 # found; those released within PRICE_DAYS_AFTER_RELEASE are checked once more.
 RECHECK_SINCE = date(2026, 12, 5)
+# Checks from before the store's demo and early editions were read and Sony's
+# name could be an IGDB alias (igdb #32, #34): an upcoming version, or one
+# without a PS5 day, is checked once more at once (the owner, 2026-12-05:
+# 「能提前更新的就先更新」), not at its next turn up to 3 days on.
+EXTRAS_SINCE = datetime(2026, 12, 5, 8, 41, 49, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -559,6 +564,9 @@ def is_due(state, game, release_day, today):
     last = _day(entry.get("checked_at"))
     if last is None or entry.get("urls") != taiwan_store_urls(game) or last > today:
         return True
+    if (today >= EXTRAS_SINCE.date() and _stamp(entry["checked_at"]) < EXTRAS_SINCE
+            and (release_day is None or release_day >= today)):
+        return True  # Once more now, with the demo, early editions and aliases (EXTRAS_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:

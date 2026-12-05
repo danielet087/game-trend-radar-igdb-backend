@@ -382,3 +382,20 @@ def test_a_taiwan_products_demo_and_early_edition_are_published_and_rebuilt_by_t
         forge(bundle[0]["games"]["igdb:2"], bundle[1]["games"][0])
         with pytest.raises(PublishError):
             validate_bundle(dict(zip(FILES, bundle)), now=now)
+
+
+def test_a_ps5_version_without_a_day_is_checked_by_the_games_first_day():
+    def release(platform, year, month, day):
+        return {"platform": {"id": platform}, "category": 0, "y": year, "m": month, "d": day, "region": 8}
+    soon = ps5_game(1, release_dates=[release(508, 2026, 10, 10)], platforms=[{"id": 167}, {"id": 508}])
+    later = ps5_game(2, release_dates=[release(167, 2026, 12, 1)])
+    api = Client([{"count": 2}, [{"id": 1, "game": 1, "platform": 508}, {"id": 2, "game": 2, "platform": 167}],
+                  {"count": 2}, [soon, later]])
+    requested = []
+    class Store:
+        def investigate(self, rows):
+            requested.extend(row["id"] for row in rows)
+            return {"games": {}}
+    collect(api, start=date(2026, 10, 4), checked_at="2026-10-04T03:00:00Z", playstation_client=Store())
+    # Game 1 has no PS5 day; its NS2 day (10/10) comes before game 2's PS5 day (12/01).
+    assert requested == [1, 2]
