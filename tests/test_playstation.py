@@ -408,3 +408,108 @@ def test_only_the_buttons_the_product_lists_count():
     # A Hong Kong page's price is not a Taiwan price.
     hong_kong = priced_html(cta()).replace("en-tw", "en-hk")
     assert "price" not in ps.parse_store_metadata(hong_kong, URL.replace("en-tw", "en-hk"), "A game")
+
+
+DEMO = "HP0001-PPSA99999_00-DEMO000000000000"
+DELUXE = "HP0001-PPSA12345_00-DELUXE0000000000"
+CONCEPT_URL = "https://store.playstation.com/en-tw/concept/10000001"
+
+
+def sibling(product, name, classification, top="GAME", features=(), edition_type=None):
+    return {"id": product, "__typename": "Product", "name": name, "platforms": ["PS5"],
+            "concept": {"__ref": "Concept:10000001"}, "storeDisplayClassification": classification,
+            "topCategory": top, "edition": {"name": None if classification == "DEMO" else "Digital Deluxe Edition",
+                                            "features": list(features), "type": edition_type}}
+
+
+def concept_page(*others, locale="en-tw"):
+    cache = {"Product:" + PRODUCT: metadata()}
+    cache.update({"Product:" + row["id"]: row for row in others})
+    doc = {"args": {"conceptId": "10000001"}, "overrides": {"locale": locale}, "cache": cache}
+    return '<script type="application/json">' + json.dumps(doc) + '</script>'
+
+
+def own_page(product, release, classification, edition=None, name="A game DEMO", locale="zh-hant-tw"):
+    row = {"id": product, "__typename": "Product", "name": name, "releaseDate": release,
+           "storeDisplayClassification": classification, "edition": {"name": edition}}
+    doc = {"args": {"productId": product}, "overrides": {"locale": locale}, "cache": {"Product:" + product: row}}
+    return '<script type="application/json">' + json.dumps(doc) + '</script>'
+
+
+EARLY = sibling(DELUXE, "A game Digital Deluxe Edition", "PREMIUM_EDITION", features=["A game", "3-Day Early Access"],
+                edition_type="PREMIUM")
+TRIAL = sibling(DEMO, "A game DEMO", "DEMO", top="DEMO")
+
+
+def test_the_page_names_the_games_demo_and_an_edition_that_plays_early():
+    found = ps.parse_store_metadata(concept_page(EARLY, TRIAL), CONCEPT_URL, "A game")
+    assert found["product_id"] == PRODUCT
+    assert found["demo"] == {"product_id": DEMO} and found["early_access"] == [{"product_id": DELUXE}]
+    # A product page lists them too (its editions and demo).
+    page = html(extra={"args": {"productId": PRODUCT}, "overrides": {"locale": "en-tw"},
+                       "cache": {"Product:" + DEMO: TRIAL, "Product:" + DELUXE: EARLY}})
+    assert ps.parse_store_metadata(page, URL, "A game")["demo"] == {"product_id": DEMO}
+    # An edition without early play, two demos, another concept's or the Hong Kong store's: none.
+    plain = sibling(DELUXE, "A game Digital Deluxe Edition", "PREMIUM_EDITION", features=["A game", "Art book"])
+    assert "early_access" not in ps.parse_store_metadata(concept_page(plain), CONCEPT_URL, "A game")
+    twice = sibling("HP0001-PPSA99999_00-DEMO000000000001", "A game DEMO 2", "DEMO", top="DEMO")
+    assert "demo" not in ps.parse_store_metadata(concept_page(TRIAL, twice), CONCEPT_URL, "A game")
+    other = {**TRIAL, "concept": {"__ref": "Concept:10000002"}}
+    assert "demo" not in ps.parse_store_metadata(concept_page(other), CONCEPT_URL, "A game")
+    hong_kong = ps.parse_store_metadata(concept_page(EARLY, TRIAL, locale="en-hk"),
+                                        CONCEPT_URL.replace("en-tw", "en-hk"), "A game")
+    assert "demo" not in hong_kong and "early_access" not in hong_kong
+    assert ps._EARLY_FEATURE.search("搶先暢享(發售前72小時)") and not ps._EARLY_FEATURE.search("官方美術設定集")
+
+
+def test_a_products_own_page_gives_its_time():
+    page = own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", name="遊戲 DEMO")
+    assert ps.parse_product_release(page, DEMO) == {"name": "遊戲 DEMO", "classification": "DEMO", "edition": None,
+                                                    "release_time_utc": "2027-02-14T16:00:00Z"}
+    assert ps.parse_product_release(own_page(DELUXE, "2027-02-26T16:00:00Z", "PREMIUM_EDITION", "數位豪華版",
+                                             name="遊戲 數位豪華版"), DELUXE)["edition"] == "數位豪華版"
+    for bad in (own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", locale="en-tw"), own_page(DEMO, None, "DEMO"),
+                own_page(DEMO, "2027-02-14T16:00:00", "DEMO"), own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", name="")):
+        assert ps.parse_product_release(bad, DEMO) is None
+    assert ps.parse_product_release(page, DELUXE) is None
+
+
+def test_the_demo_and_early_edition_get_their_times_from_their_own_pages():
+    found = {"release_time_utc": "2027-03-01T16:00:00Z", "demo": {"product_id": DEMO},
+             "early_access": [{"product_id": DELUXE}]}
+    pages = {ps.product_page_url(DEMO): own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", name="遊戲 DEMO"),
+             ps.product_page_url(DELUXE): own_page(DELUXE, "2027-02-26T16:00:00Z", "PREMIUM_EDITION", "數位豪華版",
+                                                   name="遊戲 數位豪華版")}
+    resolved = ps.resolve_extras(found, pages.get)
+    assert resolved["demo"] == {"product_id": DEMO, "title": "遊戲 DEMO", "source_url": ps.product_page_url(DEMO),
+                                "released_at": "2027-02-14T16:00:00Z"}
+    assert resolved["early_access"] == {"product_id": DELUXE, "edition": "數位豪華版", "title": "遊戲 數位豪華版",
+                                        "source_url": ps.product_page_url(DELUXE), "starts_at": "2027-02-26T16:00:00Z"}
+    # Opening with the game is not early; a page that is gone has none; one not read stands in for the stored one.
+    pages[ps.product_page_url(DELUXE)] = own_page(DELUXE, "2027-03-01T16:00:00Z", "PREMIUM_EDITION", "數位豪華版")
+    pages[ps.product_page_url(DEMO)] = ""
+    resolved = ps.resolve_extras(found, pages.get)
+    assert resolved["demo"] is None and resolved["early_access"] is None
+    assert ps.resolve_extras(found, lambda url: None) == {**found, "demo": {"product_id": DEMO, "unread": True},
+                                                          "early_access": {"product_id": DELUXE, "unread": True}}
+
+
+def test_the_investigation_reads_the_demo_and_edition_pages_in_its_budget(monkeypatch):
+    raw = game(websites=[{"url": "https://store.playstation.com/en-us/concept/10000001"}])
+    responses = [Response(concept_page(EARLY, TRIAL), url=CONCEPT_URL),
+                 Response(own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO"), url=ps.product_page_url(DEMO)),
+                 Response(own_page(DELUXE, "2027-02-26T16:00:00Z", "PREMIUM_EDITION", "數位豪華版"),
+                          url=ps.product_page_url(DELUXE))]
+    session = Session(responses)
+    report = ps.PlayStationStoreClient(session).investigate([raw])
+    evidence = report["games"]["igdb:123"]["taiwan"]["evidence"]
+    assert evidence["demo"]["released_at"] == "2027-02-14T16:00:00Z"
+    assert evidence["early_access"]["starts_at"] == "2027-02-26T16:00:00Z"
+    assert report["request_count"] == 3 and [url for url, _ in session.calls][1:] == [
+        ps.product_page_url(DEMO), ps.product_page_url(DELUXE)]
+    # Out of pages: the game's own data still counts, the rest waits.
+    monkeypatch.setattr(ps, "MAX_PAGES", 1)
+    report = ps.PlayStationStoreClient(Session([Response(concept_page(EARLY, TRIAL), url=CONCEPT_URL)])).investigate([raw])
+    evidence = report["games"]["igdb:123"]["taiwan"]["evidence"]
+    assert report["games"]["igdb:123"]["taiwan"]["outcome"] == "confirmed" and report["request_count"] == 1
+    assert evidence["demo"] == {"product_id": DEMO, "unread": True}
