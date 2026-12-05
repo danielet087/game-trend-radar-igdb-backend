@@ -144,6 +144,7 @@ def test_games_are_looked_up_every_three_days_daily_near_their_day_and_once_afte
     assert J.is_due(None, date(2027, 1, 14), TODAY)
     # An unanswered lookup is repeated the next day.
     assert not J.is_due(state("rate_limited", checked=None), None, TODAY)
+    assert J.is_due(state("budget_exhausted", checked=None), None, TODAY)  # Not searched yet.
     assert J.is_due(state("rate_limited", checked=None, attempted="2026-12-04T00:30:00Z"), None, TODAY)
     two_days_ago = "2026-12-03T00:30:00Z"
     assert not J.is_due(state(checked=two_days_ago, attempted=two_days_ago), date(2027, 1, 14), TODAY)
@@ -175,6 +176,10 @@ def test_an_answer_replaces_the_days_and_no_answer_keeps_them():
     assert J.merge(None, raw, {"status": "rate_limited", "found": {}}, later) == {
         "igdb_id": 358537, "name_en": "Village in the Shade", "attempted_at": later, "outcome": "rate_limited",
         "checked_at": None}
+    # A game the budget did not reach was not looked up: it stays as it was, and due.
+    assert J.merge(None, raw, {"status": "budget_exhausted", "found": {}}, later) is None
+    assert J.merge(first, raw, {"status": "budget_exhausted", "found": {}}, later) == first
+    assert J.is_due(J.merge(None, raw, {"status": "budget_exhausted", "found": {}}, later), date(2027, 1, 14), TODAY)
 
 
 @pytest.mark.parametrize("changes", [
