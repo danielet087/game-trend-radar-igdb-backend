@@ -6,7 +6,8 @@ Three pages are read once a day: Nintendo Taiwan's Switch software list
 title ID are one product. A product belongs to a game's platform only by an
 exact title (the game's IGDB name or an alias, or its Chinese name; "中文
 (English)" and "中文／English" match either part), on that hardware, claimed by
-no other game and, when both have a day, within 60 days of IGDB's.
+no other game and, when both have a day, within 60 days of IGDB's or of
+Nintendo Japan's (nintendo_japan): an Asian release often keeps Japan's day.
 
 Only the Taiwan pages give Taiwan days. The product's title ID then names its
 Hong Kong eShop page (the shop link, its Chinese description) and its price
@@ -151,21 +152,23 @@ def products(sources):
 def match(rows, games):
     """Each game's single product per platform: {key: {platform: product}}.
 
-    games: {key: (raw, row, {platform: IGDB day or None})}. Ambiguity on either
-    side matches nothing.
+    games: {key: (raw, row, {platform: a day, the days to be near (IGDB's,
+    Nintendo Japan's), or None})}. Ambiguity on either side matches nothing.
     """
     claims = {}
     for key, (raw, row, days) in games.items():
         names = game_keys(raw, row)
         if not names:
             continue
-        for platform, igdb_day in days.items():
+        for platform, anchors in days.items():
             found = [product for product in rows if product["platform"] == platform and product["keys"] & names]
             if len(found) != 1:
                 continue
             product = found[0]
-            if igdb_day is not None and product["days"] and min(
-                    abs((date.fromisoformat(day) - igdb_day).days) for day in product["days"]) > MAX_DAYS_FROM_IGDB:
+            anchors = (anchors,) if isinstance(anchors, date) else tuple(anchors or ())
+            if anchors and product["days"] and min(
+                    abs((date.fromisoformat(day) - anchor).days)
+                    for day in product["days"] for anchor in anchors) > MAX_DAYS_FROM_IGDB:
                 continue
             claims.setdefault(id(product), []).append((key, platform, product))
     result = {}

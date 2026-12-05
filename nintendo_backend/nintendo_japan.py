@@ -1,0 +1,362 @@
+"""Nintendo Japan's own release days for NS and NS2 games, before IGDB's.
+
+When no Taiwan official day is known for a Switch or Switch 2 version, the
+calendar shows Nintendo Japan's day instead of IGDB's (owner, 2026-12-05). In
+a check that day of the 53 versions with both a confirmed Taiwan day and a
+Japan day, Japan's was Taiwan's for 44 and IGDB's for 37; IGDB was never right
+where Japan was wrong. Japan's calendar day is used as it is: Nintendo Japan
+opens a game at midnight in Japan, and the Taiwan day matched that calendar
+day 44 times but the same moment in Taiwan time (the evening before) only 5.
+
+Nintendo Japan's site finds its software through SEARCH_URL. A due game is
+looked up by its Japanese title (IGDB's ja-JP localization), then by its IGDB
+name: one or two requests, on a cadence (is_due). A result is a version of the
+game only as its full game (download, package or both; never DLC or a set), on
+that hardware, by an exact title (nintendo_taiwan.game_keys, "中文 (English)"
+pairs, and a Switch 2 "Nintendo Switch 2 Edition" suffix), with a single day
+(the one nearest IGDB's when IGDB has a day for that version). No redirects or
+retries; a rate limit stops the run's requests.
+
+A day is used while it is current: confirmed within MAX_AGE, or confirmed on
+or after the day itself. Taiwan's official day still comes first (catalog).
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
+import re
+import time
+from zoneinfo import ZoneInfo
+
+import requests
+
+from . import nintendo_official, nintendo_taiwan
+
+SEARCH_URL = "https://search.nintendo.jp/nintendo_soft/search.json"
+SCHEDULE_URL = "https://www.nintendo.com/jp/schedule/"
+STORE_URL = "https://store-jp.nintendo.com/item/software/D{}"
+SOURCE_NAMES = {"eshop": "Nintendo 日本 eShop", "schedule": "任天堂日本"}
+FIELD = "nintendo_japan"
+PLATFORMS = ("NS", "NS2")
+HARDWARE = {"1_HAC": "NS", "05_BEE": "NS2"}
+# Full games: download only, package and download, package only.
+FULL_GAME_FORMS = {"HAC_DL", "HAC_DOWNLOADABLE", "HAC_CARD", "BEE_DL", "BEE_DOWNLOADABLE", "BEE_CARD"}
+GAME_CATEGORIES = {None, "dl_soft"}
+NS2_EDITION = nintendo_taiwan.normalize("Nintendo Switch 2 Edition")
+RESULT_LIMIT = 50
+MAX_REQUESTS = 150
+TIMEOUT_SECONDS = 10
+MAX_BYTES = 2_000_000
+PAUSE_SECONDS = 0.5
+MAX_AGE = timedelta(days=14)
+FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
+# Among a version's Japan products with different days, only those this close
+# to IGDB's day count; and none from more than a year before the check.
+MAX_DAYS_FROM_IGDB = 366
+OLDEST_DAYS = 365
+ANSWERS = {"confirmed", "unconfirmed"}
+OUTCOMES = ANSWERS | {"unavailable", "rate_limited", "budget_exhausted"}
+TAIPEI = ZoneInfo("Asia/Taipei")
+_NSUID = re.compile(r"7001\d{10}")
+_SDATE = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
+
+
+def _stamp(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed if parsed.utcoffset() is not None else None
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _day(value):
+    stamp = _stamp(value)
+    return stamp.astimezone(TAIPEI).date() if stamp else None
+
+
+def _valid_day(value):
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def source(product):
+    """(URL, name): the product's Japan eShop page, else Nintendo Japan's schedule."""
+    if product.get("nsuid"):
+        return STORE_URL.format(product["nsuid"]), SOURCE_NAMES["eshop"]
+    return SCHEDULE_URL, SOURCE_NAMES["schedule"]
+
+
+def parse_item(item):
+    """A search result as a full game {platform, title, date, nsuid}, or None."""
+    if not isinstance(item, dict):
+        return None
+    platform = HARDWARE.get(item.get("hard"))
+    if (platform is None or item.get("sform") not in FULL_GAME_FORMS
+            or item.get("sctg") not in GAME_CATEGORIES):
+        return None
+    title, sdate, dsdate = item.get("title"), item.get("sdate"), item.get("dsdate")
+    if not isinstance(title, str) or not 0 < len(title.strip()) <= 240 or "\n" in title:
+        return None
+    match = _SDATE.fullmatch(sdate) if isinstance(sdate, str) else None
+    if not match or not isinstance(dsdate, str):
+        return None
+    try:
+        day = date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+    # The display day and the sortable day agree; an approximate day ("2027年春") has no day.
+    if dsdate[:10] != day.isoformat():
+        return None
+    nsuid = item.get("nsuid")
+    return {"platform": platform, "title": " ".join(title.split()), "date": day.isoformat(),
+            "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None}
+
+
+def parse_results(document):
+    """The full games in a search reply, or None when the reply is off."""
+    if not isinstance(document, dict) or document.get("status") != 0 or not isinstance(document.get("result"), dict):
+        return None
+    result = document["result"]
+    items = result.get("items")
+    if items is None and result.get("total") == 0:
+        return []
+    if not isinstance(items, list):
+        return None
+    return [product for product in map(parse_item, items) if product]
+
+
+_KANA = re.compile(r"[ぁ-ゖァ-ヺ]")
+
+
+def queries(game):
+    """The names to search for: a Japanese title (IGDB's ja-JP localization, or an
+    alias in kana), then IGDB's name."""
+    japanese = [row.get("name") for row in game.get("game_localizations") or []
+                if isinstance(row, dict) and isinstance(row.get("region"), dict)
+                and row["region"].get("identifier") == "ja-JP"]
+    japanese += [row.get("name") for row in game.get("alternative_names") or []
+                 if isinstance(row, dict) and isinstance(row.get("name"), str) and _KANA.search(row["name"])]
+    result = []
+    for name in [*[name for name in japanese if isinstance(name, str) and name.strip()][:1], game.get("name")]:
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        if name and name not in result:
+            result.append(name)
+    return result
+
+
+def product_keys(product):
+    keys = set(nintendo_official.title_keys(product["title"]))
+    if product["platform"] == "NS2":
+        keys |= {key[:-len(NS2_EDITION)] for key in keys if key.endswith(NS2_EDITION) and len(key) > len(NS2_EDITION)}
+    return keys - {""}
+
+
+def match(game, row, products, igdb_days, today):
+    """{platform: product} for each version with exactly one Japan day.
+
+    igdb_days: {platform: IGDB's day or None} for the versions looked for.
+    """
+    names = nintendo_taiwan.game_keys(game, row)
+    oldest = today - timedelta(days=OLDEST_DAYS)
+    found = {}
+    for platform, anchor in igdb_days.items():
+        candidates = [product for product in products if product["platform"] == platform
+                      and date.fromisoformat(product["date"]) >= oldest and product_keys(product) & names]
+        days = {product["date"] for product in candidates}
+        if len(days) > 1 and anchor is not None:
+            days = {day for day in days if abs((date.fromisoformat(day) - anchor).days) <= MAX_DAYS_FROM_IGDB}
+        if len(days) != 1:
+            continue  # Not found, or more than one day: nothing to choose.
+        day = days.pop()
+        chosen = sorted((product for product in candidates if product["date"] == day),
+                        key=lambda product: (product["nsuid"] is None, product["nsuid"] or "", product["title"]))[0]
+        found[platform] = {key: chosen[key] for key in ("title", "date", "nsuid")}
+    return found
+
+
+def lookup(client, game, row, igdb_days, today):
+    """Search the game's names until each version has its day: {"status", "found"}.
+
+    A search that stops early (an error, a rate limit, the budget) reports its
+    status with the versions it did find.
+    """
+    found, status = {}, "ok"
+    for name in queries(game):
+        read = client.search(name)
+        if read["status"] != "ok":
+            status = read["status"]
+            break
+        for platform, product in match(game, row, read["products"], igdb_days, today).items():
+            found.setdefault(platform, product)
+        if set(found) == set(igdb_days):
+            break
+    return {"status": status, "found": found}
+
+
+def is_due(state, release_day, today):
+    """Every 3 days until the version's day, daily in its last 14 days, once after it.
+
+    release_day is the soonest upcoming NS/NS2 day the calendar shows for the
+    game (or its latest past one). A check without an answer is repeated the
+    next day.
+    """
+    state = state or {}
+    attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
+    if state.get("outcome") not in ANSWERS:
+        return attempted is None or attempted < today
+    if last is None or last > today:
+        return True
+    if release_day is None:
+        return (today - last).days >= FAR_INTERVAL_DAYS
+    if last >= release_day:
+        return False  # Checked on or after the day: final.
+    if today >= release_day:
+        return True
+    interval = 1 if (release_day - today).days <= NEAR_WINDOW_DAYS else FAR_INTERVAL_DAYS
+    return (today - last).days >= interval
+
+
+def _valid_product(value):
+    if (not isinstance(value, dict) or set(value) != {"title", "date", "nsuid"}
+            or not isinstance(value["title"], str) or not 0 < len(value["title"].strip()) <= 240
+            or not _valid_day(value["date"])
+            or (value["nsuid"] is not None and not (isinstance(value["nsuid"], str) and _NSUID.fullmatch(value["nsuid"])))):
+        return None
+    return dict(value)
+
+
+def validated_state(game, state, checked_at, tracked=PLATFORMS):
+    """The stored check state for this exact game and its tracked platforms, or None."""
+    now = _stamp(checked_at)
+    if (not now or not isinstance(state, dict) or not isinstance(game, dict) or type(game.get("id")) is not int
+            or state.get("igdb_id") != game["id"] or not isinstance(game.get("name"), str)
+            or state.get("name_en") != game["name"].strip() or state.get("outcome") not in OUTCOMES):
+        return None
+    attempted, checked = _stamp(state.get("attempted_at")), state.get("checked_at")
+    if (not attempted or attempted > now or (checked is not None and (not _stamp(checked)
+            or _stamp(checked) > attempted)) or (state["outcome"] in ANSWERS and checked is None)):
+        return None
+    result = {"igdb_id": game["id"], "name_en": game["name"].strip(), "outcome": state["outcome"],
+              "checked_at": checked, "attempted_at": state["attempted_at"]}
+    for platform in PLATFORMS:
+        entry = state.get(platform)
+        if platform not in tracked or not isinstance(entry, dict):
+            continue
+        product, confirmed = _valid_product(entry.get("product")), _stamp(entry.get("confirmed_at"))
+        if product and confirmed and confirmed <= now:
+            result[platform] = {"product": product, "confirmed_at": entry["confirmed_at"]}
+    return result
+
+
+def _final(entry):
+    confirmed = _stamp((entry or {}).get("confirmed_at"))
+    product = (entry or {}).get("product")
+    return bool(product and confirmed and confirmed.astimezone(TAIPEI).date() >= date.fromisoformat(product["date"]))
+
+
+def merge(state, game, read, checked_at, tracked=PLATFORMS):
+    """The game's next state from this run's lookup.
+
+    An answered lookup replaces each version's day (a day confirmed on or after
+    itself stays); one without an answer keeps everything for the next day.
+    """
+    previous = state or {}
+    base = {"igdb_id": game["id"], "name_en": game["name"].strip(), "attempted_at": checked_at}
+    if read["status"] != "ok":
+        # Unanswered: everything stays, what this run did find counts, and the
+        # game is looked up again the next day.
+        result = {**deepcopy(previous), **base,
+                  "outcome": read["status"] if read["status"] in OUTCOMES else "unavailable",
+                  "checked_at": previous.get("checked_at")}
+        for platform in tracked:
+            if platform in read["found"]:
+                result[platform] = {"product": deepcopy(read["found"][platform]), "confirmed_at": checked_at}
+        return result
+    result = {**base, "outcome": "confirmed" if read["found"] else "unconfirmed", "checked_at": checked_at}
+    for platform in tracked:
+        if platform in read["found"]:
+            result[platform] = {"product": deepcopy(read["found"][platform]), "confirmed_at": checked_at}
+        elif _final(previous.get(platform)):
+            result[platform] = deepcopy(previous[platform])
+    return result
+
+
+def current(state, platform, checked_at):
+    """(product, confirmation time) while the day is current, else (None, None)."""
+    entry, now = (state or {}).get(platform) or {}, _stamp(checked_at)
+    confirmed = _stamp(entry.get("confirmed_at"))
+    if not entry.get("product") or not confirmed or not now:
+        return None, None
+    return (entry["product"], entry["confirmed_at"]) if _final(entry) or now - confirmed <= MAX_AGE else (None, None)
+
+
+def japan_release(product, confirmed_at, igdb_record, platform):
+    """The calendar row for Nintendo Japan's day; IGDB's own day stays in the source fields."""
+    base = igdb_record or {}
+    url, name = source(product)
+    return {"date": product["date"], "platform": platform, "precision": "day", "region": "japan",
+            "source": "official_registry", "date_basis": "japan_official_calendar_day",
+            "source_date": base.get("source_date") if igdb_record else product["date"],
+            "source_timestamp": base.get("source_timestamp") if igdb_record else None,
+            "source_region": base.get("source_region") if igdb_record else "japan",
+            "time_zone": "Asia/Taipei",
+            "timestamp_taipei_date": base.get("timestamp_taipei_date") if igdb_record else None,
+            "timezone_status": "japan_official_date", "taiwan_release_confirmed": False,
+            "official_source_url": url, "official_source_name": name, "official_verified_at": confirmed_at,
+            "official_product_id": None, "official_concept_id": None, "official_release_time_utc": None}
+
+
+def summary(due_count, reads, catalog_rows, request_count):
+    """Today's lookups and the published versions showing a Japan day."""
+    outcomes = {}
+    for read in reads:
+        key = "found" if read["found"] else read["status"] if read["status"] != "ok" else "not_found"
+        outcomes[key] = outcomes.get(key, 0) + 1
+    shown = {platform: sum(1 for row in catalog_rows for release in row["releases"]
+                           if release["platform"] == platform and release["region"] == "japan"
+                           and release["source"] == "official_registry")
+             for platform in PLATFORMS}
+    return {"source": SEARCH_URL, "due_count": due_count, "checked_count": len(reads),
+            "request_count": request_count, "outcomes": outcomes, "japan_day_count": shown}
+
+
+class NintendoJapanClient:
+    """Nintendo Japan's software search: at most MAX_REQUESTS a run, no redirects or retries."""
+    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, pause=PAUSE_SECONDS, sleep=time.sleep):
+        self.session = session or requests.Session()
+        self._owns_session = session is None
+        if self._owns_session:
+            self.session.trust_env = False
+        self.max_requests, self.pause, self.sleep = max_requests, pause, sleep
+        self.request_count, self.stopped = 0, None
+
+    def search(self, name):
+        """{"status": ok|unavailable|rate_limited|budget_exhausted, "products": [...] or None}."""
+        if self.stopped:
+            return {"status": self.stopped, "products": None}
+        if self.request_count >= self.max_requests:
+            return {"status": "budget_exhausted", "products": None}
+        if self.request_count:
+            self.sleep(self.pause)
+        self.request_count += 1
+        try:
+            response = self.session.get(SEARCH_URL, params={"q": name, "limit": RESULT_LIMIT},
+                                        timeout=TIMEOUT_SECONDS, allow_redirects=False)
+        except requests.RequestException:
+            return {"status": "unavailable", "products": None}
+        if response.status_code == 429:
+            self.stopped = "rate_limited"
+            return {"status": "rate_limited", "products": None}
+        if response.status_code != 200 or len(response.content) > MAX_BYTES:
+            return {"status": "unavailable", "products": None}
+        try:
+            products = parse_results(response.json())
+        except ValueError:
+            products = None
+        return {"status": "ok", "products": products} if products is not None else {"status": "unavailable", "products": None}
+
+    def close(self):
+        if self._owns_session:
+            self.session.close()

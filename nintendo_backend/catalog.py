@@ -17,7 +17,7 @@ from .igdb import CollectionError
 from . import popularity
 from .languages import platform_editions, platform_language_support
 from .taiwan_releases import official_releases
-from . import nintendo_eshop, nintendo_official, official_store
+from . import nintendo_eshop, nintendo_japan, nintendo_official, official_store
 
 PLATFORMS = {130: {"id": 130, "name": "Nintendo Switch", "code": "NS"},
              167: {"id": 167, "name": "PlayStation 5", "code": "PS5"},
@@ -197,7 +197,8 @@ def content_policy(game):
 
 
 def normalize_game(game, start: date, end: date, checked_at: str, *, previous=None, name_registry=None,
-                   release_registry=None, language_registry=None, store_state=_FROM_PREVIOUS):
+                   release_registry=None, language_registry=None, store_state=_FROM_PREVIOUS,
+                   japan_state=_FROM_PREVIOUS):
     if not isinstance(game, dict) or type(game.get("id")) is not int or game["id"] <= 0:
         raise CollectionError("invalid_game_identity")
     hypes = game.get("hypes")
@@ -223,9 +224,11 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         if row["id"] in PLATFORMS:
             row.update(PLATFORMS[row["id"]])
     tracked = [deepcopy(PLATFORMS[id_]) for id_ in sorted(known_ids & PLATFORMS.keys())]
-    # Release dates come from IGDB, except a PS5 day the Taiwan PlayStation
-    # Store currently confirms (official_store). Reviewed store registries only
-    # identify product links below: their dates are snapshots that can go stale.
+    # Release dates come from IGDB, except a Taiwan day the Taiwan PlayStation
+    # Store or Nintendo Taiwan currently confirms (official_store) and, before
+    # IGDB's, a Switch/Switch 2 day Nintendo Japan currently lists
+    # (nintendo_japan). Reviewed store registries only identify product links
+    # below: their dates are snapshots that can go stale.
     outside = known_ids - PLATFORMS.keys()
     exclusive_status = "multi_platform" if outside or (platform_complete and len(known_ids) > 1) else "listed_only" if platform_complete else "unknown"
     exclusive_platform = tracked[0]["code"] if len(tracked) == 1 and not outside and platform_complete else None
@@ -259,9 +262,21 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         selected_records[code] = selected
         if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(selected["date"]) < end:
             calendar_releases.append({key: selected[key] for key in RELEASE_FIELDS})
+    # Nintendo Japan's day comes before IGDB's while Taiwan's is unknown (nintendo_japan).
+    tracked_codes = tuple(row["code"] for row in tracked)
+    japan = nintendo_japan.validated_state(
+        game, (previous or {}).get(nintendo_japan.FIELD) if japan_state is _FROM_PREVIOUS else japan_state, checked_at,
+        tracked=tracked_codes)
+    for code in nintendo_japan.PLATFORMS:
+        product, confirmed = nintendo_japan.current(japan, code, checked_at)
+        if code in tracked_codes and product:
+            japan_row = nintendo_japan.japan_release(product, confirmed, selected_records.get(code), code)
+            calendar_releases = [release for release in calendar_releases if release["platform"] != code]
+            if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(japan_row["date"]) < end:
+                calendar_releases.append(japan_row)
     store = official_store.validated_state(
         game, (previous or {}).get(official_store.FIELD) if store_state is _FROM_PREVIOUS else store_state, checked_at,
-        tracked=tuple(row["code"] for row in tracked))
+        tracked=tracked_codes)
     store_evidence, confirmed_at = official_store.current_evidence(store, checked_at)
     switch_evidence, switch_confirmed_at = official_store.current_evidence(store, checked_at, "NS")
     switch2_evidence, switch2_confirmed_at = official_store.current_evidence(store, checked_at, "NS2")
@@ -343,6 +358,8 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               **game_profile(game), "raw": deepcopy(stored_raw(game))}
     if store:
         result[official_store.FIELD] = store
+    if japan:
+        result[nintendo_japan.FIELD] = japan
     result.update(describe(game, previous=previous, official_candidates=description_candidates(
         game, language_registry=language_registry, release_registry=release_registry, name_registry=name_registry,
         nintendo=nintendo_official.description_candidates(game, products))))
@@ -437,8 +454,9 @@ def validate_retained_candidate(row, id_, checked_at):
 
 def build_documents(raw_games, *, start: date, checked_at: str, previous=None, source=None, name_registry=None,
                     release_registry=None, language_registry=None, retained_unavailable_ids=(), popscore=None,
-                    store_states=None):
-    """store_states: this run's Taiwan store checks by game; other games keep their stored state."""
+                    store_states=None, japan_states=None):
+    """store_states: this run's Taiwan store checks by game, japan_states its Nintendo Japan
+    lookups; other games keep their stored state."""
     end = start + timedelta(days=365)
     prior_games = (previous or {}).get("games") or {}
     games = {}
@@ -450,6 +468,8 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
                                     name_registry=name_registry, release_registry=release_registry,
                                     language_registry=language_registry,
                                     store_state=(store_states[key] if store_states and key in store_states
+                                                 else _FROM_PREVIOUS),
+                                    japan_state=(japan_states[key] if japan_states and key in japan_states
                                                  else _FROM_PREVIOUS))
     retained_ids = list(retained_unavailable_ids)
     if (any(type(id_) is not int or id_ <= 0 for id_ in retained_ids)
@@ -477,7 +497,7 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
     for row in games.values():
         if row["calendar_eligible"]:
             public.append({key: deepcopy(value) for key, value in row.items()
-                           if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
+                           if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
     public.sort(key=lambda row: (min(r["date"] for r in row["releases"]), row["id"]))
     counts = {status: sum(row["popularity_status"] == status for row in games.values())
               for status in ("qualified", "observe", "below_threshold", "unknown")}
