@@ -204,6 +204,8 @@ def is_due(state, release_day, today):
     """
     state = state or {}
     attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
+    if state.get("outcome") == "budget_exhausted":
+        return True  # The budget stopped the search before it finished: still due.
     if state.get("outcome") not in ANSWERS:
         return attempted is None or attempted < today
     if last is None or last > today:
@@ -260,9 +262,13 @@ def merge(state, game, read, checked_at, tracked=PLATFORMS):
     """The game's next state from this run's lookup.
 
     An answered lookup replaces each version's day (a day confirmed on or after
-    itself stays); one without an answer keeps everything for the next day.
+    itself stays); one without an answer keeps everything for the next day. A
+    game the run's request budget did not reach is left as it was (still due).
     """
     previous = state or {}
+    if read["status"] == "budget_exhausted" and not read["found"]:
+        # Not searched at all this run: nothing changes, and the game stays due.
+        return deepcopy(state) if state else None
     base = {"igdb_id": game["id"], "name_en": game["name"].strip(), "attempted_at": checked_at}
     if read["status"] != "ok":
         # Unanswered: everything stays, what this run did find counts, and the
