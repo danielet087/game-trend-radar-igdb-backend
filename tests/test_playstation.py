@@ -33,7 +33,7 @@ def html(product=None, locale="en-tw", extra=None):
 
 def test_exact_native_store_metadata_uses_taiwan_day_and_ps5_languages():
     original = metadata()
-    result = ps.parse_store_metadata(html(original), URL, "A game")
+    result = ps.parse_store_metadata(html(original), URL)
     assert result["date"] == "2027-03-02" and result["release_time_utc"] == "2027-03-01T16:00:00Z"
     assert result["region"] == "taiwan" and result["product_id"] == PRODUCT
     assert result["source_url"] == URL.replace("en-tw", "zh-hant-tw")
@@ -43,13 +43,13 @@ def test_exact_native_store_metadata_uses_taiwan_day_and_ps5_languages():
 
 def test_concept_metadata_is_scoped_to_its_exact_product_and_concept():
     url = "https://store.playstation.com/en-tw/concept/10000001"
-    assert ps.parse_store_metadata(html(), url, "A game")["product_id"] == PRODUCT
-    assert ps.parse_store_metadata(html(), url.replace("10000001", "10000002"), "A game") is None
+    assert ps.parse_store_metadata(html(), url)["product_id"] == PRODUCT
+    assert ps.parse_store_metadata(html(), url.replace("10000001", "10000002")) is None
 
 
 def test_generic_chinese_suffix_retains_unknown_scripts_when_language_metadata_is_empty():
     product = metadata(screenLanguagesByPlatform=[{"platform": "PS5", "screenLanguages": []}])
-    result = ps.parse_store_metadata(html(product), URL, "A game")
+    result = ps.parse_store_metadata(html(product), URL)
     assert result["supported_languages"] == ["zh"] and result["complete"] is False
     assert result["evidence_type"] == "official_chinese_unspecified"
 
@@ -57,50 +57,48 @@ def test_generic_chinese_suffix_retains_unknown_scripts_when_language_metadata_i
 def test_explicit_chinese_script_names_in_exact_native_product_title_are_positive_partial_evidence():
     product = metadata(name="A game (Simplified Chinese, English, Korean, Japanese, Traditional Chinese)",
                        screenLanguagesByPlatform=[{"platform": "PS5", "screenLanguages": []}])
-    result = ps.parse_store_metadata(html(product), URL, "A game")
+    result = ps.parse_store_metadata(html(product), URL)
     assert result["supported_languages"] == ["zh-Hans", "en", "ko", "ja", "zh-Hant"]
     assert result["complete"] is False and result["evidence_type"] == "official_product_languages"
 
 
 def test_store_title_trademark_does_not_change_exact_game_identity():
-    result = ps.parse_store_metadata(html(metadata(name="A game™ (English/Chinese Ver.)", invariantName="A game®")), URL, "A game")
+    result = ps.parse_store_metadata(html(metadata(name="A game™ (English/Chinese Ver.)", invariantName="A game®")), URL)
     assert result["product_id"] == PRODUCT
 
 
 def test_ps4_general_or_unsupported_language_names_do_not_become_ps5_complete_evidence():
     product = metadata(name="A game", screenLanguagesByPlatform=[
         {"platform": "PS4", "screenLanguages": ["Chinese (Traditional)"]}])
-    result = ps.parse_store_metadata(html(product), URL, "A game")
+    result = ps.parse_store_metadata(html(product), URL)
     assert result["supported_languages"] == [] and result["complete"] is False
     product["screenLanguagesByPlatform"] = [{"platform": "PS5", "screenLanguages": ["Unknown Language"]}]
-    assert ps.parse_store_metadata(html(product), URL, "A game")["complete"] is False
+    assert ps.parse_store_metadata(html(product), URL)["complete"] is False
 
 
 @pytest.mark.parametrize("changes", [
-    {"name": "Other game"}, {"invariantName": "Other game"},
-    {"name": "A game Deluxe Edition"}, {"name": "A game (Deluxe English Version)"},
-    {"name": "A game (DLC Chinese)"}, {"name": "A game Remastered (English Ver.)"},
     {"edition": {"name": "Digital Deluxe Edition", "type": "DELUXE"}},
-    {"edition": {"name": "", "type": "DELUXE"}},
+    {"edition": {"name": "", "type": "DELUXE"}}, {"edition": {"name": "", "type": "PREMIUM"}},
+    {"storeDisplayClassification": "PREMIUM_EDITION"}, {"storeDisplayClassification": "DEMO"},
     {"storeDisplayClassification": "ADD_ON"}, {"topCategory": "ADD_ON"},
     {"platforms": ["PS4"]}, {"id": "HP0001-PPSA12345_00-DIFFERENT0000000"},
 ])
-def test_other_game_edition_addon_or_native_platform_is_rejected(changes):
-    assert ps.parse_store_metadata(html(metadata(**changes)), URL, "A game") is None
+def test_an_edition_demo_addon_or_other_platform_is_not_the_game(changes):
+    assert ps.parse_store_metadata(html(metadata(**changes)), URL) is None
 
 
 def test_missing_timezone_never_becomes_official_calendar_day():
-    result = ps.parse_store_metadata(html(metadata(releaseDate="2027-03-01T16:00:00")), URL, "A game")
+    result = ps.parse_store_metadata(html(metadata(releaseDate="2027-03-01T16:00:00")), URL)
     assert "date" not in result and "release_time_utc" not in result
 
 
 def test_conflicting_exact_product_metadata_is_rejected_but_partial_editions_merge():
     extra = {"args": {"productId": PRODUCT}, "overrides": {"locale": "en-tw"},
         "cache": {"Product:" + PRODUCT: {"id": PRODUCT, "__typename": "Product", "releaseDate": "2027-03-02T16:00:00Z"}}}
-    assert ps.parse_store_metadata(html(extra=extra), URL, "A game") is None
+    assert ps.parse_store_metadata(html(extra=extra), URL) is None
     extra["cache"]["Product:" + PRODUCT].pop("releaseDate")
     extra["cache"]["Product:" + PRODUCT]["edition"] = {"name": "", "features": ["A game"]}
-    assert ps.parse_store_metadata(html(extra=extra), URL, "A game")["date"] == "2027-03-02"
+    assert ps.parse_store_metadata(html(extra=extra), URL)["date"] == "2027-03-02"
 
 
 @pytest.mark.parametrize("url", [
@@ -111,7 +109,7 @@ def test_conflicting_exact_product_metadata_is_rejected_but_partial_editions_mer
 ])
 def test_unsafe_or_nonregional_urls_are_not_evidence(url):
     assert ps.official_url(url) is None
-    assert ps.parse_store_metadata(html(), url, "A game") is None
+    assert ps.parse_store_metadata(html(), url) is None
 
 
 class Response:
@@ -152,17 +150,14 @@ def test_investigation_uses_exact_id_regional_request_caches_and_never_mutates_s
     assert report["games"]["igdb:124"]["evidence"]["product_id"] == PRODUCT
 
 
-def test_sonys_fixed_english_name_may_be_one_of_igdbs_aliases():
-    product = metadata(name="Attack on Titan 3 (Simplified Chinese, English)", invariantName="A.O.T. 3")
-    assert ps.parse_store_metadata(html(product), URL, "Attack on Titan 3") is None
-    assert ps.parse_store_metadata(html(product), URL, "Attack on Titan 3", ["A.O.T. 3"])["product_id"] == PRODUCT
-    # The displayed name must still be IGDB's own.
-    other = metadata(name="A.O.T. 3 (English)", invariantName="A.O.T. 3")
-    assert ps.parse_store_metadata(html(other), URL, "Attack on Titan 3", ["A.O.T. 3"]) is None
-    # The investigation passes IGDB's alternative names.
-    session = Session([Response(html(product))])
-    report = ps.PlayStationStoreClient(session).investigate([game(
-        name="Attack on Titan 3", alternative_names=[{"name": "A.O.T. 3", "comment": "Abbreviation"}])])
+def test_the_store_number_igdb_links_is_the_game_whatever_the_names_say():
+    # The owner, 2026-12-05: 「就不用名稱對應 只用商品編號」.
+    for product in (metadata(name="A.O.T. 3 (English)", invariantName="A.O.T. 3"),
+                    metadata(name="進擊的巨人３ (簡體中文, 英文)", invariantName=None),
+                    metadata(edition={"name": "Coral Island", "type": None})):
+        assert ps.parse_store_metadata(html(product), URL)["product_id"] == PRODUCT
+    session = Session([Response(html(metadata(name="A.O.T. 3 (English)", invariantName="A.O.T. 3")))])
+    report = ps.PlayStationStoreClient(session).investigate([game(name="Attack on Titan 3")])
     assert report["games"]["igdb:123"]["status"] == "confirmed_product"
 
 
@@ -207,8 +202,8 @@ def test_taiwan_outcome_tells_an_answer_from_an_error():
         row = ps.PlayStationStoreClient(session).investigate([game()])["games"]["igdb:123"]
         assert row["taiwan"] == {"outcome": "unconfirmed", "urls": [URL], "url": None, "evidence": None}
         assert row["evidence"]["region"] == "hong_kong"
-    # A page that names another game is an answer too.
-    other = ps.PlayStationStoreClient(Session([Response(html(metadata(name="Other game", invariantName="Other game"))),
+    # A page without the game itself (only its demo) is an answer too.
+    other = ps.PlayStationStoreClient(Session([Response(html(metadata(storeDisplayClassification="DEMO", topCategory="DEMO"))),
                                                Response(status=404)])).investigate([game()])
     assert other["games"]["igdb:123"]["taiwan"]["outcome"] == "unconfirmed"
     # A server error, a timeout, the request budget or a rate limit is not.
@@ -245,13 +240,13 @@ def test_actual_concept_args_and_vendor_codes_use_displayed_single_native_langua
            "cache": {"Product:" + PRODUCT: product}}
     body = '<script type="application/json">' + json.dumps(doc) + '</script>' \
            '<dd data-qa="gameInfo#releaseInformation#subtitles-value">Chinese (Simplified), Chinese (Traditional), English</dd>'
-    support = ps.parse_store_metadata(body, "https://store.playstation.com/en-tw/concept/10000001", "A game")
+    support = ps.parse_store_metadata(body, "https://store.playstation.com/en-tw/concept/10000001")
     assert support["complete"] is True and support["supported_languages"] == ["zh-Hans", "zh-Hant", "en"]
     product["platforms"] = ["PS4", "PS5"]
     doc["cache"]["Product:" + PRODUCT] = product
     body = '<script type="application/json">' + json.dumps(doc) + '</script>' \
            '<dd data-qa="gameInfo#releaseInformation#subtitles-value">Chinese (Traditional), English</dd>'
-    support = ps.parse_store_metadata(body, "https://store.playstation.com/en-tw/concept/10000001", "A game")
+    support = ps.parse_store_metadata(body, "https://store.playstation.com/en-tw/concept/10000001")
     assert support["complete"] is False and support["supported_languages"] == ["zh"]
 
 
@@ -288,7 +283,7 @@ def test_announced_native_ps5_concept_converts_verified_instant_without_inventin
     doc = concept_document()
     doc["cache"]["Concept:" + CONCEPT]["releaseDate"]["value"] = release
     original = deepcopy(doc)
-    result = ps.parse_store_metadata(concept_html(doc, release=display, platform=platform), CONCEPT_URL, "A game")
+    result = ps.parse_store_metadata(concept_html(doc, release=display, platform=platform), CONCEPT_URL)
     assert result is not None
     assert result["concept_id"] == CONCEPT and result["product_id"] is None
     assert result["date"] == date and result["release_time_utc"] == release
@@ -303,8 +298,7 @@ def test_announced_native_ps5_concept_converts_verified_instant_without_inventin
     lambda doc: doc["args"].update(conceptId="10000002"),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(id="10000002"),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(__typename="Product"),
-    lambda doc: doc["cache"]["Concept:" + CONCEPT].update(name="Other game"),
-    lambda doc: doc["cache"]["Concept:" + CONCEPT].update(invariantName="Other game"),
+    lambda doc: doc["cache"]["Concept:" + CONCEPT].pop("name"),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(isAnnounce=False),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(defaultProduct={"__ref": "Product:" + PRODUCT}),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(products=[{"__ref": "Product:" + PRODUCT}]),
@@ -313,22 +307,22 @@ def test_announced_native_ps5_concept_converts_verified_instant_without_inventin
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS5": [{"targetPlatforms": ["PS5", "PS4"]}]}),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS5": [{"targetPlatforms": ["PS5"]}], "PC": [{"targetPlatforms": ["PC"]}]}),
 ])
-def test_announced_concept_requires_exact_announced_game_identity_and_single_native_ps5_version(mutation):
+def test_announced_concept_requires_the_linked_announced_concept_and_single_native_ps5_version(mutation):
     doc = concept_document()
     mutation(doc)
-    assert ps.parse_store_metadata(concept_html(doc), CONCEPT_URL, "A game") is None
+    assert ps.parse_store_metadata(concept_html(doc), CONCEPT_URL) is None
 
 
 @pytest.mark.parametrize("release", [None, "PS4 Version", "PS5 and PS4 Version"])
 def test_concept_native_ps5_cache_alone_does_not_replace_displayed_exact_version(release):
-    assert ps.parse_store_metadata(concept_html(platform=release), CONCEPT_URL, "A game") is None
+    assert ps.parse_store_metadata(concept_html(platform=release), CONCEPT_URL) is None
 
 
 def test_generic_site_ps5_wording_cannot_authenticate_concept_platform():
     doc = concept_document()
     doc["cache"]["Concept:" + CONCEPT].pop("compatibilityNoticesByPlatform")
     body = concept_html(doc, platform=None) + "<nav>PS5 Version</nav>"
-    assert ps.parse_store_metadata(body, CONCEPT_URL, "A game") is None
+    assert ps.parse_store_metadata(body, CONCEPT_URL) is None
 
 
 @pytest.mark.parametrize("value,type_,display", [
@@ -342,13 +336,13 @@ def test_generic_site_ps5_wording_cannot_authenticate_concept_platform():
 def test_concept_release_requires_precise_aware_cache_instant_matching_rendered_utc(value, type_, display):
     doc = concept_document()
     doc["cache"]["Concept:" + CONCEPT]["releaseDate"] = {"type": type_, "value": value}
-    assert ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL, "A game") is None
+    assert ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL) is None
 
 
 def test_conflicting_concept_release_caches_are_rejected():
     extra = concept_document()
     extra["cache"]["Concept:" + CONCEPT]["releaseDate"]["value"] = "2026-10-14T18:00:00Z"
-    assert ps.parse_store_metadata(concept_html(extra=extra), CONCEPT_URL, "A game") is None
+    assert ps.parse_store_metadata(concept_html(extra=extra), CONCEPT_URL) is None
 
 
 def test_concept_release_does_not_bypass_ambiguous_existing_product_identity():
@@ -356,7 +350,7 @@ def test_concept_release_does_not_bypass_ambiguous_existing_product_identity():
     other_id = "HP0001-PPSA12345_00-DIFFERENT0000000"
     doc["cache"]["Product:" + PRODUCT] = metadata()
     doc["cache"]["Product:" + other_id] = metadata(id=other_id)
-    assert ps.parse_store_metadata(concept_html(doc), CONCEPT_URL, "A game") is None
+    assert ps.parse_store_metadata(concept_html(doc), CONCEPT_URL) is None
 
 
 CTA = "GameCTA:ADD_TO_CART:ADD_TO_CART:" + PRODUCT + "-H001:OUTRIGHT"
@@ -378,14 +372,14 @@ def priced_html(*ctas, refs=None, product=None):
 
 
 def test_a_taiwan_product_page_gives_its_own_purchase_price_in_cents():
-    assert ps.parse_store_metadata(priced_html(cta()), URL, "A game")["price"] == {
+    assert ps.parse_store_metadata(priced_html(cta()), URL)["price"] == {
         "currency": "TWD", "status": "onsale", "regular_cents": 179000, "final_cents": 179000, "discount_ends_at": None}
-    sale = ps.parse_store_metadata(priced_html(cta(discounted=125300, endTime="1764604740000")), URL, "A game")["price"]
+    sale = ps.parse_store_metadata(priced_html(cta(discounted=125300, endTime="1764604740000")), URL)["price"]
     assert (sale["final_cents"], sale["discount_ends_at"]) == (125300, "2025-12-01T15:59:00Z")
     preorder = {**cta(), "type": "PREORDER"}
-    assert ps.parse_store_metadata(priced_html(preorder), URL, "A game")["price"]["status"] == "preorder"
+    assert ps.parse_store_metadata(priced_html(preorder), URL)["price"]["status"] == "preorder"
     free = cta(base=0, discounted=0, isFree=True)
-    assert ps.parse_store_metadata(priced_html(free), URL, "A game")["price"]["final_cents"] == 0
+    assert ps.parse_store_metadata(priced_html(free), URL)["price"]["final_cents"] == 0
 
 
 @pytest.mark.parametrize("ctas", [
@@ -396,7 +390,7 @@ def test_a_taiwan_product_page_gives_its_own_purchase_price_in_cents():
     ({**cta(), "type": "UPSELL_PS_PLUS_DISCOUNT"},),
 ])
 def test_member_other_currency_or_conflicting_prices_are_no_price(ctas):
-    result = ps.parse_store_metadata(priced_html(*ctas), URL, "A game")
+    result = ps.parse_store_metadata(priced_html(*ctas), URL)
     assert result["product_id"] == PRODUCT and "price" not in result
 
 
@@ -404,10 +398,10 @@ def test_only_the_buttons_the_product_lists_count():
     other = "GameCTA:ADD_TO_CART:ADD_TO_CART:HP0001-PPSA12345_00-DELUXEEDITION000-H001:OUTRIGHT"
     page = priced_html(cta(base=209000, discounted=209000), refs=[other],
                        product=metadata(webctas=[{"__ref": CTA}]))
-    assert "price" not in ps.parse_store_metadata(page, URL, "A game")
+    assert "price" not in ps.parse_store_metadata(page, URL)
     # A Hong Kong page's price is not a Taiwan price.
     hong_kong = priced_html(cta()).replace("en-tw", "en-hk")
-    assert "price" not in ps.parse_store_metadata(hong_kong, URL.replace("en-tw", "en-hk"), "A game")
+    assert "price" not in ps.parse_store_metadata(hong_kong, URL.replace("en-tw", "en-hk"))
 
 
 DEMO = "HP0001-PPSA99999_00-DEMO000000000000"
@@ -442,22 +436,22 @@ TRIAL = sibling(DEMO, "A game DEMO", "DEMO", top="DEMO")
 
 
 def test_the_page_names_the_games_demo_and_an_edition_that_plays_early():
-    found = ps.parse_store_metadata(concept_page(EARLY, TRIAL), CONCEPT_URL, "A game")
+    found = ps.parse_store_metadata(concept_page(EARLY, TRIAL), CONCEPT_URL)
     assert found["product_id"] == PRODUCT
     assert found["demo"] == {"product_id": DEMO} and found["early_access"] == [{"product_id": DELUXE}]
     # A product page lists them too (its editions and demo).
     page = html(extra={"args": {"productId": PRODUCT}, "overrides": {"locale": "en-tw"},
                        "cache": {"Product:" + DEMO: TRIAL, "Product:" + DELUXE: EARLY}})
-    assert ps.parse_store_metadata(page, URL, "A game")["demo"] == {"product_id": DEMO}
+    assert ps.parse_store_metadata(page, URL)["demo"] == {"product_id": DEMO}
     # An edition without early play, two demos, another concept's or the Hong Kong store's: none.
     plain = sibling(DELUXE, "A game Digital Deluxe Edition", "PREMIUM_EDITION", features=["A game", "Art book"])
-    assert "early_access" not in ps.parse_store_metadata(concept_page(plain), CONCEPT_URL, "A game")
+    assert "early_access" not in ps.parse_store_metadata(concept_page(plain), CONCEPT_URL)
     twice = sibling("HP0001-PPSA99999_00-DEMO000000000001", "A game DEMO 2", "DEMO", top="DEMO")
-    assert "demo" not in ps.parse_store_metadata(concept_page(TRIAL, twice), CONCEPT_URL, "A game")
+    assert "demo" not in ps.parse_store_metadata(concept_page(TRIAL, twice), CONCEPT_URL)
     other = {**TRIAL, "concept": {"__ref": "Concept:10000002"}}
-    assert "demo" not in ps.parse_store_metadata(concept_page(other), CONCEPT_URL, "A game")
+    assert "demo" not in ps.parse_store_metadata(concept_page(other), CONCEPT_URL)
     hong_kong = ps.parse_store_metadata(concept_page(EARLY, TRIAL, locale="en-hk"),
-                                        CONCEPT_URL.replace("en-tw", "en-hk"), "A game")
+                                        CONCEPT_URL.replace("en-tw", "en-hk"))
     assert "demo" not in hong_kong and "early_access" not in hong_kong
     assert ps._EARLY_FEATURE.search("搶先暢享(發售前72小時)") and not ps._EARLY_FEATURE.search("官方美術設定集")
 
@@ -513,3 +507,77 @@ def test_the_investigation_reads_the_demo_and_edition_pages_in_its_budget(monkey
     evidence = report["games"]["igdb:123"]["taiwan"]["evidence"]
     assert report["games"]["igdb:123"]["taiwan"]["outcome"] == "confirmed" and report["request_count"] == 1
     assert evidence["demo"] == {"product_id": DEMO, "unread": True}
+
+
+def concept_with(*rows, ctas=None):
+    """A concept page listing these products (and these purchase buttons)."""
+    cache = {"Product:" + row["id"]: row for row in rows}
+    cache.update(ctas or {})
+    doc = {"args": {"conceptId": "10000001"}, "overrides": {"locale": "en-tw"}, "cache": cache}
+    return '<script type="application/json">' + json.dumps(doc) + '</script>'
+
+
+def button(product, kind="ADD_TO_CART", cents=119000):
+    key = f"GameCTA:{kind}:{kind}:{product}-H001"
+    return key, {"type": kind, "price": {"basePriceValue": cents, "discountedValue": cents, "currencyCode": "TWD",
+                                         "serviceBranding": ["NONE"], "isTiedToSubscription": False,
+                                         "isFree": cents == 0, "endTime": None}}
+
+
+def test_within_a_concept_the_game_is_the_product_the_store_sells_as_the_game():
+    # Coral Island: one PS5 full game; its edition is named like the game.
+    coral = metadata(edition={"name": "Coral Island", "type": None})
+    assert ps.parse_store_metadata(concept_with(coral), CONCEPT_URL)["product_id"] == PRODUCT
+    # Romancing SaGa 3: an Asian edition with a time and a price, a Japanese one without.
+    asian, japanese = "HP0082-PPSA34812_00-ROMANCINGSAGA3RA", "JP0082-PPSA34811_00-ROMANCINGSAGA3RW"
+    key, row = button(asian)
+    page = concept_with(metadata(id=asian, edition={"name": "Standard Edition(SC/TC/KR)", "type": None}, webctas=[{"__ref": key}]),
+                        metadata(id=japanese, releaseDate=None, edition={"name": "Standard Edition (JP/EN)", "type": "STANDARD"}),
+                        ctas={key: row})
+    assert ps.parse_store_metadata(page, CONCEPT_URL)["product_id"] == asian
+    # A PS5 one and a PS4 & PS5 one, both on sale: the PS5 one.
+    cross = "HP0001-PPSA12345_00-CROSSGEN00000000"
+    keys = [button(PRODUCT), button(cross)]
+    page = concept_with(metadata(webctas=[{"__ref": keys[0][0]}]),
+                        metadata(id=cross, platforms=["PS4", "PS5"], webctas=[{"__ref": keys[1][0]}]), ctas=dict(keys))
+    assert ps.parse_store_metadata(page, CONCEPT_URL)["product_id"] == PRODUCT
+    # Two that the store tells apart in no way: none.
+    other = "HP0001-PPSA12345_00-DIFFERENT0000000"
+    assert ps.parse_store_metadata(concept_with(metadata(), metadata(id=other)), CONCEPT_URL) is None
+
+
+def test_a_friends_pass_is_not_the_game_and_a_bundle_of_the_game_is():
+    # It Takes Two: the PS5 full game listed is the free Friend's Pass (a trial);
+    # the game is sold as a PS4 & PS5 bundle, next to a premium collection.
+    game_id, pass_id, collection = ("UP0006-PPSA02342_00-ITTAKESTWORETAIL", "UP0006-PPSA02342_00-HAZELIGHTNUTS000",
+                                    "UP0006-PPSA02342_00-HAZELIGHTCOLBDNA")
+    trial, sale = button(pass_id, "DOWNLOAD_TRIAL", 0), button(game_id)
+    page = concept_with(
+        metadata(id=pass_id, releaseDate=None, webctas=[{"__ref": trial[0]}]),
+        metadata(id=game_id, platforms=["PS4", "PS5"], storeDisplayClassification="GAME_BUNDLE",
+                 edition={"name": "", "type": None}, releaseDate="2021-03-25T16:00:00Z", webctas=[{"__ref": sale[0]}]),
+        metadata(id=collection, platforms=["PS4", "PS5"], storeDisplayClassification="GAME_BUNDLE",
+                 edition={"name": None, "type": "PREMIUM"}),
+        ctas=dict([trial, sale]))
+    found = ps.parse_store_metadata(page, CONCEPT_URL)
+    assert found["product_id"] == game_id and found["date"] == "2021-03-26" and found["price"]["final_cents"] == 119000
+    # GTA VI: Standard and Ultimate bundles: the one the store calls standard.
+    standard, ultimate = "EP1004-PPSA01547_00-GTAVISTANDARD001", "EP1004-PPSA01547_00-GTAVIULTIMATE000"
+    page = concept_with(metadata(id=ultimate, storeDisplayClassification="GAME_BUNDLE", edition={"name": None, "type": None}),
+                        metadata(id=standard, storeDisplayClassification="GAME_BUNDLE", edition={"name": "", "type": "STANDARD"}))
+    assert ps.parse_store_metadata(page, CONCEPT_URL)["product_id"] == standard
+    # A bundle is the game only when the concept sells no full game for PS5.
+    page = concept_with(metadata(), metadata(id=standard, storeDisplayClassification="GAME_BUNDLE"))
+    assert ps.parse_store_metadata(page, CONCEPT_URL)["product_id"] == PRODUCT
+
+
+def test_every_listed_language_the_site_knows_makes_a_complete_list():
+    product = metadata(screenLanguagesByPlatform=[{"platform": "PS5", "screenLanguages": ["zh", "en", "in", "pt"]}])
+    doc = {"args": {"conceptId": "10000001"}, "overrides": {"locale": "en-tw"}, "cache": {"Product:" + PRODUCT: product}}
+    body = ('<script type="application/json">' + json.dumps(doc) + '</script>'
+            '<dd data-qa="gameInfo#releaseInformation#subtitles-value">Chinese (Simplified), English, Indonesian, '
+            'Portuguese (Portugal), Vietnamese, Greek</dd>')
+    found = ps.parse_store_metadata(body, CONCEPT_URL)
+    assert found["complete"] is True and found["supported_languages"] == ["zh-Hans", "en", "id", "pt", "vi", "el"]
+    # One the site cannot name: the list is not taken; the title's languages stand.
+    assert ps.parse_store_metadata(body.replace("Greek", "Malay"), CONCEPT_URL)["complete"] is False

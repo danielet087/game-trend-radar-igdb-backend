@@ -150,8 +150,10 @@ def test_a_version_the_store_has_not_confirmed_is_checked_daily_for_a_week_after
     assert not due("2027-03-09T03:00:00Z", release, date(2027, 3, 10))  # day 8: done
     # Until 2026-12-05 a version was checked once after release: one more check within 30 days.
     assert due("2026-11-13T03:00:00Z", date(2026, 11, 12), date(2026, 12, 5))
-    assert not due("2026-12-05T03:00:00Z", date(2026, 11, 12), date(2026, 12, 6))
-    assert not due("2026-10-13T03:00:00Z", date(2026, 10, 12), date(2026, 12, 5))  # over 30 days
+    assert not due("2026-12-05T14:00:00Z", date(2026, 11, 12), date(2026, 12, 6))
+    # Over 30 days: only the one check by store number (NUMBERS_SINCE), then no more.
+    assert due("2026-10-13T03:00:00Z", date(2026, 10, 12), date(2026, 12, 5))
+    assert not due("2026-12-05T14:00:00Z", date(2026, 10, 12), date(2026, 12, 7))
 
 
 def test_a_changed_igdb_link_is_checked_at_once():
@@ -344,3 +346,13 @@ def test_a_version_out_before_the_calendar_is_an_earlier_release_never_on_the_ca
     # A day in the window is the calendar's, not an earlier release.
     row = normalize_game(game(), START, END, CHECKED, store_state=state())
     assert row["earlier_releases"] == [] and row["releases"][0]["date"] == "2027-03-02"
+
+
+def test_versions_the_name_checks_left_unconfirmed_are_checked_once_by_store_number():
+    before, after, today = "2026-12-05T09:00:00Z", "2026-12-05T13:30:00Z", date(2026, 12, 6)
+    # Unconfirmed, released long ago or upcoming or without a day: once more, then the usual turns.
+    for release in (date(2023, 11, 14), date(2026, 10, 14), date(2027, 3, 2), None):
+        assert S.is_due(state(checked=before, evidence=None, outcome="unconfirmed"), game(), release, today)
+        assert not S.is_due(state(checked=after, evidence=None, outcome="unconfirmed"), game(), release, today)
+    # A confirmed version keeps its turns.
+    assert not S.is_due(state(checked=before), game(), date(2026, 10, 1), today)
