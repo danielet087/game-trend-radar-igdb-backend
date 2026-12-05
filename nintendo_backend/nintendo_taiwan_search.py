@@ -4,7 +4,7 @@ The site's search (https://www.nintendo.com/tw/search) reads
 https://www.nintendo.com/tw/api/search: every product Nintendo Taiwan lists,
 about 4,800, also the download-only ones that its software list and release
 schedule leave out. Each has its eShop title ID, its Taiwan release day (盒裝版,
-下載版) and the languages it supports. Searching "Switch" returns all of them
+下載版), the languages it supports and its software code (nintendo_codes). Searching "Switch" returns all of them
 (every product's hardware is a Nintendo Switch), the latest day first, 1,000 a
 page: about five requests a day, no redirects or retries. A read counts only
 when every page came back; a partial list would look like products gone.
@@ -40,6 +40,7 @@ LANGUAGES = {
     "Romanian": "ro", "Bulgarian": "bg", "Greek": "el", "Vietnamese": "vi", "Indonesian": "id",
 }
 _NSUID = re.compile(r"7001\d{10}")
+_CODE = re.compile(r"[A-Z0-9]{5}")
 _STAMP = re.compile(r"(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}Z")
 
 
@@ -83,9 +84,16 @@ def languages(names):
     return codes
 
 
+def software_code(value):
+    """The product's five-character software code ("bq4fa" -> "BQ4FA"), or None."""
+    code = value.upper() if isinstance(value, str) else None
+    return code if code and _CODE.fullmatch(code) else None
+
+
 def parse_items(items):
     """The products in the schedules' shape (platform, title, date, nsuid), with
-    their languages; a demo, another region or another hardware is left out."""
+    their languages and software code; a demo, another region or another
+    hardware is left out."""
     result = []
     for item in items:
         if not isinstance(item, dict) or item.get("region") != "taiwan":
@@ -100,7 +108,8 @@ def parse_items(items):
         result.append({"platform": platform, "title": title, "date": release_day(item),
                        "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None,
                        "publisher": " ".join(publisher.split())[:240] if isinstance(publisher, str) else "",
-                       "section": SECTION, "chinese": False, "languages": languages(item.get("supportedLanguages"))})
+                       "section": SECTION, "chinese": False, "languages": languages(item.get("supportedLanguages")),
+                       "code": software_code(item.get("softCode"))})
     return result
 
 

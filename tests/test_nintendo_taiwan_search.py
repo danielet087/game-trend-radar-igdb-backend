@@ -22,12 +22,13 @@ def test_the_products_in_the_schedules_shape_with_their_languages():
     found = by_nsuid(entries)
     assert found[PIXEL] == {"platform": "NS", "title": "像素英雄大混戰 Plus", "date": "2026-11-30", "nsuid": PIXEL,
                             "publisher": "oneoreight", "section": "search", "chinese": False,
-                            "languages": ["en", "ja", "zh-Hans", "zh-Hant"]}
+                            "languages": ["en", "ja", "zh-Hans", "zh-Hant"], "code": "BQ4FA"}
     assert (found[METAPHOR]["platform"], found[METAPHOR]["date"]) == ("NS2", "2026-11-12")
     # The earlier of the 盒裝版 and 下載版 days, not the later "release" day; a list of one script stays as it is.
     assert (found[POKEMON]["date"], found[POKEMON]["languages"]) == ("2025-10-16", ["zh-Hant"])
-    # A Switch 2 Edition is a Switch 2 product.
-    assert found["70010000099368"]["platform"] == "NS2"
+    # A Switch 2 Edition is a Switch 2 product, with the Switch game's code.
+    assert (found["70010000099368"]["platform"], found["70010000099368"]["code"]) == ("NS2", "ALZLA")
+    assert found[POKEMON]["code"] == "ALZLA"
     # A day not set yet (a month) is no day; a stamp's own calendar day counts, not its time.
     assert found["70010000133760"]["date"] is None
     disney = next(entry for entry in entries if entry["title"].startswith("迪士尼奇幻島"))
@@ -50,10 +51,13 @@ def test_an_entry_that_is_not_a_taiwan_switch_game_is_left_out(changes):
     assert Q.parse_items([{**ITEMS[0], **changes}]) == []
 
 
-def test_an_odd_title_id_or_day_is_none():
+def test_an_odd_title_id_day_or_code_is_none():
     [entry] = Q.parse_items([{**ITEMS[0], "nsuid": "7001", "releaseDateDownload": "2026-11-31T00:00:00Z",
-                              "releaseDate": "2026/11/30"}])
-    assert entry["nsuid"] is None and entry["date"] is None
+                              "releaseDate": "2026/11/30", "softCode": "bc7v"}])
+    assert entry["nsuid"] is None and entry["date"] is None and entry["code"] is None
+    for value in ("bc7va1", "bc-va", "", None, 12345):
+        assert Q.software_code(value) is None
+    assert Q.software_code("bq4fa") == "BQ4FA"
 
 
 def test_the_page_for_a_title_is_the_sites_search():

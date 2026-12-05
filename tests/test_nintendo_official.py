@@ -123,6 +123,62 @@ def test_a_japanese_form_of_a_character_matches_taiwans_form():
     assert O.normalize("台灣") != O.normalize("臺灣")
 
 
+def test_a_software_code_finds_the_product_whatever_its_title_and_day():
+    rows = O.products({SEARCH_URL: [searched(title="Hela：魔鼠無敵", day="2026-12-01", nsuid="70010000141000",
+                                             code="AA2RA"),
+                                    searched(title="Hela", day="2019-05-01", nsuid="70010000000001", code="ZZ9ZA")]})
+    assert {row["nsuid"]: row["codes"] for row in rows} == {"70010000141000": ["AA2RA"], "70010000000001": ["ZZ9ZA"]}
+    hela = {"igdb:1": (game("Hela: of Mice & Magic"), {"name_zh_tw": "Hela：鼠鼠奇旅"}, {"NS2": date(2027, 3, 1)})}
+    # No title matches, and IGDB's day is 90 days off: the code still says which product it is.
+    assert O.match(rows, hela) == {}
+    assert O.match(rows, hela, {"igdb:1": {"AA2RA"}})["igdb:1"]["NS2"]["nsuid"] == "70010000141000"
+    # The same software, another region's version: the first four characters.
+    assert O.match(rows, hela, {"igdb:1": {"AA2RB"}})["igdb:1"]["NS2"]["nsuid"] == "70010000141000"
+    # A code Nintendo Taiwan does not have: the names, as before (the old "Hela" is too far off).
+    named = {"igdb:1": (game("Hela"), {}, {"NS2": date(2026, 12, 1)})}
+    assert O.match(rows, named, {"igdb:1": {"QQ1QA"}}) == {}
+    # Codes are matched on either hardware: a Switch 2 Edition keeps the Switch game's code.
+    edition = O.products({SEARCH_URL: [searched(title="異度神劍3 Nintendo Switch 2 Edition", nsuid="70010000122705",
+                                                code="AZ3HA"),
+                                       searched(title="異度神劍3", platform="NS", day="2022-07-29",
+                                                nsuid="70010000053400", code="AZ3HA")]})
+    xenoblade = {"igdb:2": (game("Xenoblade Chronicles 3"), {}, {"NS2": date(2026, 12, 3)})}
+    assert O.match(edition, xenoblade, {"igdb:2": {"AZ3HA"}})["igdb:2"]["NS2"]["nsuid"] == "70010000122705"
+
+
+def test_among_products_of_one_code_the_game_is_the_one_with_its_name_or_the_shortest_title():
+    rows = O.products({SEARCH_URL: [
+        searched(title="《雙人成行》── 好友通行證 (It Takes Two - Friend's Pass)", nsuid="70010000136132", code="AB5CA"),
+        searched(title="雙人成行 (It Takes Two)", nsuid="70010000121109", code="AB5CA"),
+        searched(title="Never Grave: The Witch and The Curse Deluxe Edition", nsuid="70010000120064", code="BMZLA"),
+        searched(title="Never Grave: The Witch and The Curse", nsuid="70010000091318", code="BMZLA"),
+        searched(title="Pokémon FireRed Version（日文版）", nsuid="70010000113123", code="BPUJA"),
+        searched(title="Pokémon FireRed Version（英文版）", nsuid="70010000118616", code="BPUJB")]})
+    games = {"igdb:1": (game("It Takes Two"), {}, {"NS2": None}),
+             "igdb:2": (game("ネバーグレイブ"), {}, {"NS2": None}),
+             "igdb:3": (game("Pokémon FireRed Version"), {}, {"NS2": None})}
+    codes = {"igdb:1": {"AB5CA"}, "igdb:2": {"BMZLA"}, "igdb:3": {"BPUJE"}}
+    found = O.match(rows, games, codes)
+    assert found["igdb:1"]["NS2"]["nsuid"] == "70010000121109"  # The one with the game's name.
+    assert found["igdb:2"]["NS2"]["nsuid"] == "70010000091318"  # The shortest title.
+    # Two versions with the game's name and the same length: left open, and the names do not decide either.
+    assert "igdb:3" not in found
+
+
+def test_a_product_claimed_by_code_goes_to_that_game():
+    rows = O.products({SEARCH_URL: [searched(title="Tetris", nsuid="70010000000002", day="2026-11-20", code="AB1CA")]})
+    old = {"igdb:1": (game("Tetris"), {}, {"NS2": date(2026, 11, 20)})}
+    new = {"igdb:2": (game("Tetris Forever"), {}, {"NS2": date(2026, 11, 20)})}
+    # By name only the old game claims it; the new game's code says it is the new game's.
+    assert O.match(rows, old)["igdb:1"]["NS2"]["nsuid"] == "70010000000002"
+    found = O.match(rows, {**old, **new}, {"igdb:2": {"AB1CA"}})
+    assert set(found) == {"igdb:2"}
+    # Two games with the code: the one with the product's name; neither or both, nobody.
+    assert set(O.match(rows, {**old, **new}, {"igdb:1": {"AB1CA"}, "igdb:2": {"AB1CA"}})) == {"igdb:1"}
+    twins = {**new, "igdb:3": (game("Tetris 99"), {}, {"NS2": None})}
+    assert O.match(rows, twins, {"igdb:2": {"AB1CA"}, "igdb:3": {"AB1CA"}}) == {}
+
+
 def product(**changes):
     return {"nsuid": "70010000105918", "titles": ["暗喻幻想：ReFantazio（Metaphor: ReFantazio）"],
             "tw_title": "暗喻幻想：ReFantazio（Metaphor: ReFantazio）", "hk_title": None,

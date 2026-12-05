@@ -12,10 +12,16 @@ Nintendo Japan's site finds its software through SEARCH_URL. A due game is
 looked up by its Japanese title (IGDB's ja-JP localization), then by its IGDB
 name: one or two requests, on a cadence (is_due). A result is a version of the
 game only as its full game (download, package or both; never DLC or a set), on
-that hardware, by an exact title (nintendo_taiwan.game_keys, "中文 (English)"
-pairs, and a Switch 2 "Nintendo Switch 2 Edition" suffix), with a single day
-(the one nearest IGDB's when IGDB has a day for that version). No redirects or
-retries; a rate limit stops the run's requests.
+that hardware, with a single day (the one nearest IGDB's when IGDB has a day
+for that version): by software code first (2026-12-05, the owner; the codes of
+the US eShop pages IGDB links, nintendo_codes: an exact code, else the same
+software, the first four characters), else by an exact title
+(nintendo_taiwan.game_keys, "中文 (English)" pairs, and a Switch 2 "Nintendo
+Switch 2 Edition" suffix). Among a code's products of that day, the one with
+the game's name, else the shortest title, is the game (not its Deluxe
+Edition). The product's own code is kept: Nintendo Taiwan's products are
+matched by it too (nintendo_official). No redirects or retries; a rate limit
+stops the run's requests.
 
 A day is used while it is current: confirmed within MAX_AGE, or confirmed on
 or after the day itself. Taiwan's official day still comes first (catalog).
@@ -55,9 +61,13 @@ FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
 MAX_DAYS_FROM_IGDB = 366
 OLDEST_DAYS = 365
 ANSWERS = {"confirmed", "unconfirmed"}
+# Lookups before products kept their codes (2026-12-05): a game checked after its
+# day is looked up once more where codes can add something (is_due).
+CODES_SINCE = datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc)
 OUTCOMES = ANSWERS | {"unavailable", "rate_limited", "budget_exhausted"}
 TAIPEI = ZoneInfo("Asia/Taipei")
 _NSUID = re.compile(r"7001\d{10}")
+_CODE = re.compile(r"[A-Z0-9]{5}")
 _SDATE = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
 
 
@@ -89,7 +99,7 @@ def source(product):
 
 
 def parse_item(item):
-    """A search result as a full game {platform, title, date, nsuid}, or None."""
+    """A search result as a full game {platform, title, date, nsuid, code}, or None."""
     if not isinstance(item, dict):
         return None
     platform = HARDWARE.get(item.get("hard"))
@@ -109,9 +119,11 @@ def parse_item(item):
     # The display day and the sortable day agree; an approximate day ("2027年春") has no day.
     if dsdate[:10] != day.isoformat():
         return None
-    nsuid = item.get("nsuid")
+    nsuid, code = item.get("nsuid"), item.get("icode")
+    code = code.upper() if isinstance(code, str) else None
     return {"platform": platform, "title": " ".join(title.split()), "date": day.isoformat(),
-            "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None}
+            "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None,
+            "code": code if code and _CODE.fullmatch(code) else None}
 
 
 def parse_results(document):
@@ -153,30 +165,58 @@ def product_keys(product):
     return keys - {""}
 
 
-def match(game, row, products, igdb_days, today):
+def _one_day(candidates, anchor):
+    """The candidates' single day (the one near IGDB's when there are more), or None."""
+    days = {product["date"] for product in candidates}
+    if len(days) > 1 and anchor is not None:
+        days = {day for day in days if abs((date.fromisoformat(day) - anchor).days) <= MAX_DAYS_FROM_IGDB}
+    return days.pop() if len(days) == 1 else None
+
+
+def _by_code(candidates, codes):
+    """The products with one of the codes: an exact code first, else the same software."""
+    for part in (lambda code: code, lambda code: code[:4]):
+        wanted = {part(code) for code in codes}
+        found = [product for product in candidates if product.get("code") and part(product["code"]) in wanted]
+        if found:
+            return found
+    return []
+
+
+def match(game, row, products, igdb_days, today, codes=()):
     """{platform: product} for each version with exactly one Japan day.
 
-    igdb_days: {platform: IGDB's day or None} for the versions looked for.
+    igdb_days: {platform: IGDB's day or None} for the versions looked for;
+    codes: the game's software codes (nintendo_codes).
     """
     names = nintendo_taiwan.game_keys(game, row)
     oldest = today - timedelta(days=OLDEST_DAYS)
     found = {}
     for platform, anchor in igdb_days.items():
-        candidates = [product for product in products if product["platform"] == platform
-                      and date.fromisoformat(product["date"]) >= oldest and product_keys(product) & names]
-        days = {product["date"] for product in candidates}
-        if len(days) > 1 and anchor is not None:
-            days = {day for day in days if abs((date.fromisoformat(day) - anchor).days) <= MAX_DAYS_FROM_IGDB}
-        if len(days) != 1:
-            continue  # Not found, or more than one day: nothing to choose.
-        day = days.pop()
-        chosen = sorted((product for product in candidates if product["date"] == day),
-                        key=lambda product: (product["nsuid"] is None, product["nsuid"] or "", product["title"]))[0]
+        recent = [product for product in products if product["platform"] == platform
+                  and date.fromisoformat(product["date"]) >= oldest]
+        coded = _by_code(recent, set(codes)) if codes else []
+        day = _one_day(coded, anchor) if coded else None
+        if day is not None:
+            # The game, not an edition of it with the same code.
+            chosen = sorted((product for product in coded if product["date"] == day),
+                            key=lambda product: (not product_keys(product) & names,
+                                                 len(nintendo_taiwan.normalize(product["title"])),
+                                                 product["nsuid"] is None, product["nsuid"] or "", product["title"]))[0]
+        else:
+            candidates = [product for product in recent if product_keys(product) & names]
+            day = _one_day(candidates, anchor)
+            if day is None:
+                continue  # Not found, or more than one day: nothing to choose.
+            chosen = sorted((product for product in candidates if product["date"] == day),
+                            key=lambda product: (product["nsuid"] is None, product["nsuid"] or "", product["title"]))[0]
         found[platform] = {key: chosen[key] for key in ("title", "date", "nsuid")}
+        if chosen.get("code"):
+            found[platform]["code"] = chosen["code"]
     return found
 
 
-def lookup(client, game, row, igdb_days, today):
+def lookup(client, game, row, igdb_days, today, codes=()):
     """Search the game's names until each version has its day: {"status", "found"}.
 
     A search that stops early (an error, a rate limit, the budget) reports its
@@ -188,19 +228,22 @@ def lookup(client, game, row, igdb_days, today):
         if read["status"] != "ok":
             status = read["status"]
             break
-        for platform, product in match(game, row, read["products"], igdb_days, today).items():
+        for platform, product in match(game, row, read["products"], igdb_days, today, codes).items():
             found.setdefault(platform, product)
         if set(found) == set(igdb_days):
             break
     return {"status": status, "found": found}
 
 
-def is_due(state, release_day, today):
+def is_due(state, release_day, today, codes=()):
     """Every 3 days until the version's day, daily in its last 14 days, once after it.
 
     release_day is the soonest upcoming NS/NS2 day the calendar shows for the
     game (or its latest past one). A check without an answer is repeated the
-    next day.
+    next day. A check after the day from before CODES_SINCE is repeated once
+    where codes can add something: a product found without its code (for
+    Nintendo Taiwan's match), or nothing found while the game has codes (the
+    US eShop pages', nintendo_codes) to look for.
     """
     state = state or {}
     attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
@@ -213,7 +256,10 @@ def is_due(state, release_day, today):
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
-        return False  # Checked on or after the day: final.
+        # Checked on or after the day: final.
+        products = [state[platform]["product"] for platform in PLATFORMS if isinstance(state.get(platform), dict)]
+        return _stamp(state["checked_at"]) < CODES_SINCE and (
+            any("code" not in product for product in products) or (bool(codes) and not products))
     if today >= release_day:
         return True
     interval = 1 if (release_day - today).days <= NEAR_WINDOW_DAYS else FAR_INTERVAL_DAYS
@@ -221,12 +267,19 @@ def is_due(state, release_day, today):
 
 
 def _valid_product(value):
-    if (not isinstance(value, dict) or set(value) != {"title", "date", "nsuid"}
+    if (not isinstance(value, dict) or set(value) - {"code"} != {"title", "date", "nsuid"}
             or not isinstance(value["title"], str) or not 0 < len(value["title"].strip()) <= 240
             or not _valid_day(value["date"])
-            or (value["nsuid"] is not None and not (isinstance(value["nsuid"], str) and _NSUID.fullmatch(value["nsuid"])))):
+            or (value["nsuid"] is not None and not (isinstance(value["nsuid"], str) and _NSUID.fullmatch(value["nsuid"])))
+            or ("code" in value and not (isinstance(value["code"], str) and _CODE.fullmatch(value["code"])))):
         return None
     return dict(value)
+
+
+def codes(state):
+    """The software codes of the game's Nintendo Japan products."""
+    return {entry["product"]["code"] for platform in PLATFORMS
+            if isinstance(entry := (state or {}).get(platform), dict) and entry.get("product", {}).get("code")}
 
 
 def validated_state(game, state, checked_at, tracked=PLATFORMS):

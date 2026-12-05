@@ -4,14 +4,25 @@ Read once a day: Nintendo Taiwan's Switch software list (nintendo_taiwan),
 the Taiwan and Hong Kong release schedules (nintendo_schedule), which also list
 Switch 2 games, and, since 2026-12-05, Nintendo Taiwan's data on every product
 behind its site search (nintendo_taiwan_search), also the download-only games
-the other pages leave out, with each product's languages. Entries for one
-eShop title ID are one product. A product belongs to a game's platform only by
-an exact title (the game's IGDB name or an alias, or its Chinese name; "中文
-(English)" and "中文／English" match either part), on that hardware, claimed by
-no other game and, when both have a day, within 60 days of IGDB's or of
-Nintendo Japan's (nintendo_japan): an Asian release often keeps Japan's day.
-Products far from those days drop out first, so an older product with the
-same title does not hide the game's own.
+the other pages leave out, with each product's languages and software code.
+Entries for one eShop title ID are one product.
+
+A product belongs to a game's platform by software code first (2026-12-05, the
+owner): the codes of the US eShop pages IGDB links (nintendo_codes) and of the
+game's Nintendo Japan products (nintendo_japan). An exact code first, else the
+same software (the first four characters); a code names the game and its
+editions (a Deluxe Edition, a Friend's Pass), of which the one with the game's
+name, else the one with the shortest title, is the game. A code needs no near
+day: it says which software the product is. Without a code match, a product
+belongs to a game's platform only by an exact title (the game's IGDB name or an
+alias, or its Chinese name; "中文 (English)" and "中文／English" match either
+part), on that hardware, claimed by no other game and, when both have a day,
+within 60 days of IGDB's or of Nintendo Japan's (nintendo_japan): an Asian
+release often keeps Japan's day. Products far from those days drop out first,
+so an older product with the same title does not hide the game's own. A
+product claimed by code goes to the game whose code it has (to the one of
+those with its name, if several); others claim it by name only when no game
+does by code.
 
 Only the Taiwan pages give Taiwan days. The product's title ID then names its
 Hong Kong eShop page (the shop link, its Chinese description) and its price
@@ -150,6 +161,7 @@ def products(sources):
         listed = next((entry for url, entry in row["entries"] if url == SEARCH_URL and entry.get("languages")), None)
         result.append({
             "platform": row["platform"], "nsuid": row["nsuid"], "titles": titles,
+            "codes": sorted({entry["code"] for _, entry in row["entries"] if entry.get("code")}),
             "keys": set().union(*(title_keys(title) for title in titles)),
             "taiwan": {"source_url": first[0], "title": first[1]["title"], "date": first[1]["date"],
                        "chinese": any(entry.get("chinese") is True for url, entry in row["entries"] if url == TW_LIST_URL),
@@ -160,19 +172,56 @@ def products(sources):
     return result
 
 
-def match(rows, games):
+def _size(product):
+    return min(len(normalize(title)) for title in product["titles"])
+
+
+def edition(found, names):
+    """The game among products of one software code: the one with the game's
+    name, else the one with the shortest title (Deluxe and Friend's Pass
+    editions add to the game's title), else None."""
+    if len(found) == 1:
+        return found[0]
+    named = [product for product in found if product["keys"] & names]
+    if len(named) == 1:
+        return named[0]
+    pool = sorted(named or found, key=_size)
+    return pool[0] if _size(pool[0]) < _size(pool[1]) else None
+
+
+def by_code(rows, platform, codes, names):
+    """The game's product on the platform by software code: an exact code first,
+    else the same software (the first four characters); None when neither finds
+    one, or the products found leave it open."""
+    for part in (lambda code: code, lambda code: code[:4]):
+        wanted = {part(code) for code in codes}
+        found = [product for product in rows if product["platform"] == platform
+                 and {part(code) for code in product.get("codes") or ()} & wanted]
+        if found:
+            return edition(found, names)
+    return None
+
+
+def match(rows, games, codes=None):
     """Each game's single product per platform: {key: {platform: product}}.
 
     games: {key: (raw, row, {platform: a day, the days to be near (IGDB's,
-    Nintendo Japan's), or None})}. Products far from those days drop out
-    first; ambiguity among the rest, on either side, matches nothing.
+    Nintendo Japan's), or None})}; codes: {key: the game's software codes}.
+    A code finds the product first; else names, where products far from those
+    days drop out first and ambiguity among the rest, on either side, matches
+    nothing. A product claimed by code goes only to a game claiming it by code.
     """
     claims = {}
     for key, (raw, row, days) in games.items():
         names = game_keys(raw, row)
-        if not names:
-            continue
+        wanted = (codes or {}).get(key) or set()
         for platform, anchors in days.items():
+            product = by_code(rows, platform, wanted, names) if wanted else None
+            if product is not None:
+                claims.setdefault(id(product), []).append((True, bool(product["keys"] & names), key, platform, product))
+                continue
+            if not names:
+                continue
             anchors = (anchors,) if isinstance(anchors, date) else tuple(anchors or ())
             found = [product for product in rows if product["platform"] == platform and product["keys"] & names
                      and not (anchors and product["days"] and min(
@@ -181,10 +230,13 @@ def match(rows, games):
             if len(found) != 1:
                 continue
             product = found[0]
-            claims.setdefault(id(product), []).append((key, platform, product))
+            claims.setdefault(id(product), []).append((False, True, key, platform, product))
     result = {}
     for claimed in claims.values():
-        if len(claimed) == 1:
-            key, platform, product = claimed[0]
+        pool = [claim for claim in claimed if claim[0]] or claimed
+        if len(pool) > 1:
+            pool = [claim for claim in pool if claim[1]]
+        if len(pool) == 1:
+            _, _, key, platform, product = pool[0]
             result.setdefault(key, {})[platform] = product
     return result
