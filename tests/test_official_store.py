@@ -331,6 +331,23 @@ def test_checks_from_before_the_demo_and_aliases_are_repeated_once_for_upcoming_
     assert not S.is_due(state(checked="2026-11-29T03:00:00Z"), game(), date(2027, 3, 2), date(2026, 11, 30))
 
 
+def test_a_version_out_before_the_calendar_is_an_earlier_release_never_on_the_calendar():
+    # Coral Island (the owner, 2026-12-05): its PS5 version came out on 2023-11-14 on the Taiwan store.
+    old = int(datetime(2023, 11, 14, tzinfo=timezone.utc).timestamp())
+    raw = game(release_dates=[{"id": 9, "platform": {"id": 167}, "category": 0, "date": old, "region": 8}])
+    before = state(evidence=evidence(release_time_utc="2023-11-14T15:00:00Z", date="2023-11-14"))
+    row = normalize_game(raw, START, END, CHECKED, store_state=before)
+    assert row["releases"] == []
+    assert [(item["platform"], item["date"], item["timezone_status"]) for item in row["earlier_releases"]] == [
+        ("PS5", "2023-11-14", "taiwan_official_date")]
+    # Without the store, IGDB's day.
+    row = normalize_game(raw, START, END, CHECKED)
+    assert [(item["platform"], item["date"], item["source"]) for item in row["earlier_releases"]] == [("PS5", "2023-11-14", "IGDB")]
+    # A day in the window is the calendar's, not an earlier release.
+    row = normalize_game(game(), START, END, CHECKED, store_state=state())
+    assert row["earlier_releases"] == [] and row["releases"][0]["date"] == "2027-03-02"
+
+
 def test_versions_the_name_checks_left_unconfirmed_are_checked_once_by_store_number():
     before, after, today = "2026-12-05T09:00:00Z", "2026-12-05T13:30:00Z", date(2026, 12, 6)
     # Unconfirmed, released long ago or upcoming or without a day: once more, then the usual turns.

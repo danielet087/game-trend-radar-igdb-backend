@@ -97,6 +97,8 @@ Nintendo 支援語言另由 `data/nintendo_languages.json` 保存已核對的官
 
 NS、NS2、PS5 的月曆發售日期採用 IGDB 的平台別發售記錄；PS5 版有台灣 PlayStation Store 目前確認的發售時間、NS／NS2 版在任天堂台灣官網（軟體一覽、發售日程，或 2026-12-05 起網站搜尋背後的全部商品資料）上有台灣發售日時，改用台灣的日期（見下方「PS5 台灣商店資料」「NS、NS2 任天堂台灣與香港官網」）；NS／NS2 版沒有台灣日期時，2026-12-05 起先用任天堂日本的發售日，再用 IGDB（見「NS、NS2 任天堂日本」）。IGDB 確切日的 Unix timestamp 轉為 `Asia/Taipei` 後，使用換算出的台灣時區日期；同時保存原 IGDB 日曆日、Unix 秒、來源地區與換算結果。跨日換算也使用轉換後日期，但不宣稱這是台灣官方發售確認。只有年月日而沒有 timestamp 時保留該日期，不補造時刻；年、季、月及未定仍不能進入確切日期月曆。
 
+比月曆第一天（2026-10-04）還早上市的版本不上月曆，但公開在 `earlier_releases`（2026-12-05 起，擁有者；例：Coral Island 的 PS5 版台灣商店 2023-11-14 上市），跟月曆那筆同樣的欄位、同樣的優先順序（台灣 → 日本 → IGDB），讓遊戲頁寫「已發售」和日期，不再寫「日期未收錄」。
+
 公開資料的日期政策為 `source.release_date_policy: taiwan_store_then_igdb_taipei_v1`（台灣官方商店／官網的日期優先，其次是 IGDB 換算台灣時區）。有 timestamp 的日精度記錄使用 `date_basis: igdb_timestamp_taipei` 與 `timezone_status: converted_to_taipei`；只有日期的記錄使用 `igdb_calendar_day` 與 `date_only`。詳細頁標示 IGDB 與台灣時區，不將資料庫預設午夜換算的 08:00 當成實際解鎖時刻。平台選日仍按來源地區優先級（台灣、亞洲、全球、日本、中國、韓國、其他），相同優先級互相矛盾的日期保留候選、等待 IGDB 更正。
 
 `data/nintendo_release_dates.json`／`data/playstation_release_dates.json` 保留歷史官方證據和已核對商品連結；`--taiwan-releases`／`--playstation-releases` 沿用作相容與商店連結來源，**不覆蓋月曆日期**：登錄檔是某一天的快照，日期改了也不會知道；會再回查的台灣商店資料才會蓋過 IGDB。中文名稱、各平台官方支援語言與版本商品身分仍使用各自已核對的登錄檔，Steam 日期流程維持原規則。
@@ -156,6 +158,7 @@ NS／NS2 版沒有台灣發售日時，月曆改用任天堂日本的發售日�
 - 頻率：上市前每 3 天查一次，最後 14 天每天，日期過後再查一次就不再查；沒有回應（錯誤、429、請求用完）的隔天再查，原本的資料保留。
 - 使用：存在 master 的 `nintendo_japan`（不公開）；確認後 14 天內、或在日期當天或之後確認過的才用。月曆那筆 `region: japan`、`source: official_registry`、`date_basis: japan_official_calendar_day`、`timezone_status: japan_official_date`、`taiwan_release_confirmed: false`，IGDB 原本的日期留在 `source_date`。台灣日期還是優先；日本日期比月曆第一天早的版本不上月曆。
 - 軟體代碼（2026-12-05 起）：搜尋結果的 `icode` 是軟體代碼。遊戲有代碼（見下方）時先用代碼比（一樣的，沒有再看前 4 碼），同一天有幾個時取名稱對得到的、再取名稱最短的（不取豪華版）；代碼找到的日期不只一個又分不出來，或沒有代碼對到，才用名稱比。對到的商品的代碼也存起來（`product.code`），任天堂台灣的比對也會用。12-05 08:00（UTC）以前、上市後已經查過不再查的遊戲，代碼可能有幫助時再查一次：對到的商品沒存代碼，或沒對到但遊戲有代碼。
+- 語言（2026-12-05 起，擁有者：任天堂台灣、香港都沒有語言資料時改用日本的）：搜尋結果的 `lang`（任天堂日本列的支援語言，例：`ja`、`en_US`、`zh_CN`、`zh_TW`、`pt_US`）存在商品裡（`product.lang`，沒列就是空的）。版本的語言完全沒有其他來源（已核對登錄檔、任天堂台灣、香港 eShop 頁、台灣「對應中文」標示都沒有）時，公開成這個版本的語言：`region: japan`、`source: Nintendo 日本 eShop`、來源是商品頁；網站認得每個語言時算完整清單，有不認得的只算列出的語言。12-05 13:00（UTC）以前查到商品、沒存語言的遊戲，再查一次。
 - 任天堂台灣的比對多一個日本日期當參考（見上）。`nintendo_refresh_status.json.nintendo_japan` 記錄到期數、查了幾款、請求數、各結果數，以及公開版本裡用日本日期的筆數。
 
 ## NS、NS2 軟體代碼

@@ -246,6 +246,9 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     possible = [r for r in releases if (not r["range_start"] or not r["range_end"] or
                 (date.fromisoformat(r["range_start"]) < end and date.fromisoformat(r["range_end"]) >= start))]
     calendar_releases, selected_records = [], {}
+    # Each platform's day as the calendar would show it, inside the window or
+    # not: one from before it is published as an earlier release (below).
+    chosen = {}
     # Region priority, including a more relevant known date outside the window,
     # prevents incorrectly replacing an earlier Asia date with a later US date.
     for code in ("NS", "NS2", "PS5"):
@@ -260,8 +263,9 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
             continue  # Conflicting equally relevant records require review.
         selected = sorted(best, key=lambda row: (row["region"], row.get("id") or 0))[0]
         selected_records[code] = selected
+        chosen[code] = {key: selected[key] for key in RELEASE_FIELDS}
         if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(selected["date"]) < end:
-            calendar_releases.append({key: selected[key] for key in RELEASE_FIELDS})
+            calendar_releases.append(chosen[code])
     # Nintendo Japan's day comes before IGDB's while Taiwan's is unknown (nintendo_japan).
     tracked_codes = tuple(row["code"] for row in tracked)
     japan = nintendo_japan.validated_state(
@@ -271,6 +275,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         product, confirmed = nintendo_japan.current(japan, code, checked_at)
         if code in tracked_codes and product:
             japan_row = nintendo_japan.japan_release(product, confirmed, selected_records.get(code), code)
+            chosen[code] = japan_row
             calendar_releases = [release for release in calendar_releases if release["platform"] != code]
             if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(japan_row["date"]) < end:
                 calendar_releases.append(japan_row)
@@ -286,10 +291,16 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         taiwan = official_store.taiwan_release(evidence, confirmed, selected_records.get(code), code)
         if taiwan:
             # The Taiwan store's day comes first, inside or outside the window.
+            chosen[code] = taiwan
             calendar_releases = [row for row in calendar_releases if row["platform"] != code]
             if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(taiwan["date"]) < end:
                 calendar_releases.append(taiwan)
     calendar_releases.sort(key=lambda row: ("NS", "NS2", "PS5").index(row["platform"]))
+    # A version out before the calendar's first day: the game page says when it
+    # came out, not 「日期未收錄」 (the owner, 2026-12-05, Coral Island's PS5 version,
+    # 2023-11-14 on the Taiwan store). It never goes on the calendar.
+    earlier_releases = [deepcopy(chosen[code]) for code in ("NS", "NS2", "PS5") if code in chosen and code in tracked_codes
+                        and date.fromisoformat(chosen[code]["date"]) < min(start, PUBLIC_HISTORY_START)]
     reasons = []
     if not tracked:
         reasons.append("no_tracked_native_platform")
@@ -329,6 +340,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     languages = platform_language_support(game, tracked, language_registry)
     official_store.apply_languages(languages, store_evidence, confirmed_at)
     official_store.apply_switch_languages(languages, store, checked_at)
+    nintendo_japan.apply_languages(languages, japan, checked_at)
     # Nintendo's own listings matched an eShop product: its Hong Kong eShop page
     # is the shop, and its official title a Chinese name the game may lack.
     products = official_store.nintendo_products(store)
@@ -346,7 +358,8 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               "game_modes": game_modes(game), "multiplayer_modes": multiplayer_modes(game),
               "platform_data_complete": platform_complete,
               "exclusivity": {"status": exclusive_status, "platform": exclusive_platform, "source": "IGDB", "url": url},
-              "releases": calendar_releases, "release_records": releases, "cover_image": cover_url, "url": url,
+              "releases": calendar_releases, "earlier_releases": earlier_releases,
+              "release_records": releases, "cover_image": cover_url, "url": url,
               "websites": websites, "nintendo_url": nintendo_urls[0] if nintendo_urls else None,
               "playstation_url": playstation_urls[0] if playstation_urls else None,
               "platform_urls": dict(sorted(platform_urls.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
@@ -425,6 +438,10 @@ def validate_retained_candidate(row, id_, checked_at):
                   "release_records", "websites", "platform_history"):
         if not isinstance(row.get(field), list) or any(not isinstance(item, dict) for item in row[field]):
             invalid()
+    # Rows kept from before 2026-12-05 have no earlier releases yet.
+    if "earlier_releases" in row and (not isinstance(row["earlier_releases"], list)
+                                      or any(not isinstance(item, dict) for item in row["earlier_releases"])):
+        invalid()
     for field in ("platform_language_support", "platform_editions", "platform_urls", "exclusivity"):
         if not isinstance(row.get(field), dict):
             invalid()

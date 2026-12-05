@@ -40,7 +40,7 @@ def products(*items):
 
 def test_only_full_games_on_switch_hardware_with_an_exact_day_are_products():
     assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID,
-                                    "code": None}
+                                    "code": None, "lang": []}
     assert J.parse_item(item(icode="bvg3a"))["code"] == "BVG3A"
     for code in ("BVG3", "BVG3AA", "BV-3A", 12345):
         assert J.parse_item(item(icode=code))["code"] is None
@@ -77,8 +77,8 @@ def test_a_version_matches_only_its_exact_title_on_its_hardware():
     raw = game()
     found = J.match(raw, {}, products(item(), item(hard="05_BEE", sform="BEE_DOWNLOADABLE", nsuid=NSUID_2)),
                     {"NS": date(2026, 12, 27), "NS2": date(2026, 12, 27)}, TODAY)
-    assert found == {"NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID},
-                     "NS2": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID_2}}
+    assert found == {"NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": []},
+                     "NS2": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID_2, "lang": []}}
     # Only the versions looked for, and never another title.
     assert set(J.match(raw, {}, products(item()), {"NS2": None}, TODAY)) == set()
     assert J.match(raw, {}, products(item(title="ほの暮しの庭 デジタルデラックスエディション")), {"NS": None}, TODAY) == {}
@@ -113,7 +113,7 @@ def test_a_software_code_finds_the_version_before_names():
     assert J.match(hela, {}, found, {"NS2": date(2026, 12, 1)}, TODAY) == {}
     # The US code is AA2RA: the same software (its first four characters), Japan's version.
     assert J.match(hela, {}, found, {"NS2": date(2026, 12, 1)}, TODAY, {"AA2RA"}) == {
-        "NS2": {"title": "Hela：ちいさなねずみと魔法の森", "date": "2026-12-01", "nsuid": NSUID, "code": "AA2RB"}}
+        "NS2": {"title": "Hela：ちいさなねずみと魔法の森", "date": "2026-12-01", "nsuid": NSUID, "code": "AA2RB", "lang": []}}
     # An exact code comes before the same software's other version.
     two = products(item(title="Version B", icode="AA2RB", nsuid=NSUID_2),
                    item(title="Version A", icode="AA2RA", day="2026.8.6", dsdate="2026-08-06 00:00:00"))
@@ -128,7 +128,7 @@ def test_a_software_code_finds_the_version_before_names():
     days = products(item(title="Other", icode="BVG3A", nsuid=NSUID_2, day="2026.9.1", dsdate="2026-09-01 00:00:00"),
                     item(title="Other 2", icode="BVG3A", nsuid="70010000000003"), item(title="ほの暮しの庭", nsuid=None, sctg=None))
     assert J.match(game(), {}, days, {"NS": None}, TODAY, {"BVG3A"})["NS"] == {
-        "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": None}
+        "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": None, "lang": []}
 
 
 class Client:
@@ -155,7 +155,7 @@ def test_a_lookup_stops_once_every_version_has_its_day():
     # A search that stops early says why, with what it found.
     stopped = Client({"ほの暮しの庭": [item()], "Village in the Shade": {"status": "budget_exhausted", "products": None}})
     assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "found": {
-        "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID}}}
+        "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": []}}}
 
 
 def state(outcome="confirmed", checked=CHECKED, attempted=CHECKED, **platforms):
@@ -165,8 +165,8 @@ def state(outcome="confirmed", checked=CHECKED, attempted=CHECKED, **platforms):
     return result
 
 
-def entry(day="2027-01-14", confirmed=CHECKED, nsuid=NSUID):
-    return {"product": {"title": "ほの暮しの庭", "date": day, "nsuid": nsuid}, "confirmed_at": confirmed}
+def entry(day="2027-01-14", confirmed=CHECKED, nsuid=NSUID, lang=()):
+    return {"product": {"title": "ほの暮しの庭", "date": day, "nsuid": nsuid, "lang": list(lang)}, "confirmed_at": confirmed}
 
 
 def test_games_are_looked_up_every_three_days_daily_near_their_day_and_once_after_it():
@@ -219,7 +219,7 @@ def test_the_products_codes_are_kept_and_given_for_taiwans_match():
 
 def test_an_answer_replaces_the_days_and_no_answer_keeps_them():
     raw = game()
-    found = {"NS": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID}}
+    found = {"NS": {"title": "ほの暮しの庭", "date": "2027-01-14", "nsuid": NSUID, "lang": []}}
     first = J.merge(None, raw, {"status": "ok", "found": found}, CHECKED)
     assert first == state(NS=entry())
     later = "2026-12-08T00:30:00Z"
@@ -348,3 +348,50 @@ def test_the_client_has_a_request_budget_and_reports_bad_replies_as_unavailable(
     client = J.NintendoJapanClient(session, max_requests=4, sleep=lambda _: None)
     assert [client.search("x")["status"] for _ in range(5)] == ["unavailable"] * 4 + ["budget_exhausted"]
     assert client.request_count == 4
+
+
+def test_a_product_keeps_the_languages_nintendo_japan_lists():
+    assert J.parse_item(item(lang=["ja", "en_US", "zh_CN", "ko", "en_US"]))["lang"] == ["ja", "en_US", "zh_CN", "ko"]
+    for lang in ("ja", ["ja", 1], ["Japanese"], ["ja"] * 41 + ["en"]):
+        assert J.parse_item(item(lang=lang))["lang"] == [], lang
+    raw = game()
+    found = J.match(raw, {}, products(item(lang=["ja", "en_US"])), {"NS": None}, TODAY)
+    assert found["NS"]["lang"] == ["ja", "en_US"]
+    kept = J.validated_state(raw, J.merge(None, raw, {"status": "ok", "found": found}, CHECKED), CHECKED)
+    assert kept["NS"]["product"]["lang"] == ["ja", "en_US"]
+    forged = J.merge(None, raw, {"status": "ok", "found": {"NS": {**found["NS"], "lang": ["ja", "ja"]}}}, CHECKED)
+    assert "NS" not in J.validated_state(raw, forged, CHECKED)
+
+
+def test_a_lookup_from_before_languages_is_repeated_once():
+    before, after = "2026-12-05T08:30:00Z", "2026-12-05T14:00:00Z"
+    old = {"NS": {"product": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "code": "BVG3A"},
+                  "confirmed_at": before}}
+    assert J.is_due(state(checked=before, attempted=before, **old), date(2026, 7, 30), date(2026, 12, 6))
+    assert not J.is_due(state(checked=after, attempted=after, **old), date(2026, 7, 30), date(2026, 12, 6))
+    # Looked up with its languages (none listed is an answer too): its own turns.
+    assert not J.is_due(state(checked=before, attempted=before, NS=entry(day="2026-07-30", confirmed=before)),
+                        date(2026, 7, 30), date(2026, 12, 6))
+
+
+def test_japans_languages_fill_only_a_version_nothing_else_gives():
+    from nintendo_backend.languages import unknown_support
+    japan = state(NS2=entry(day="2026-12-08", lang=["ja", "fr", "de", "es", "ko", "zh_CN", "pt_US", "en_US", "th"]))
+    languages = {"NS2": unknown_support()}
+    assert J.apply_languages(languages, japan, CHECKED) == ["NS2"]
+    support = languages["NS2"]
+    assert (support["status"], support["region"], support["complete"], support["source"], support["source_url"]) == (
+        "confirmed", "japan", True, "Nintendo 日本 eShop", "https://store-jp.nintendo.com/item/software/D" + NSUID)
+    assert support["languages"] == {"tchinese": False, "schinese": True, "english": True, "chinese": True}
+    assert [row["code"] for row in support["supported_languages"]] == ["ja", "fr", "de", "es", "ko", "zh-Hans", "pt-BR", "en", "th"]
+    # A language the site cannot name: what it can, as a partial list.
+    odd = state(NS2=entry(day="2026-12-08", lang=["ja", "xx_YY"]))
+    languages = {"NS2": unknown_support()}
+    J.apply_languages(languages, odd, CHECKED)
+    assert languages["NS2"]["status"] == "partial" and languages["NS2"]["languages"]["tchinese"] is None
+    # Taiwan's or Hong Kong's list, any list, stays; no list or no eShop page: nothing.
+    taiwan = {"NS2": {**unknown_support(), "status": "partial"}}
+    assert J.apply_languages(taiwan, japan, CHECKED) == [] and taiwan["NS2"]["status"] == "partial"
+    for other in (state(NS2=entry(day="2026-12-08")), state(NS2=entry(day="2026-12-08", nsuid=None, lang=["ja"])), None):
+        languages = {"NS2": unknown_support()}
+        assert J.apply_languages(languages, other, CHECKED) == [] and languages["NS2"]["status"] == "unknown"
