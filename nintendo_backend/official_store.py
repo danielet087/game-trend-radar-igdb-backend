@@ -64,7 +64,7 @@ NUMBERS_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
 # From this time a product's player counts are read (the owner, 2026-12-05:
 # Coral Island's PS5 version shows 「多人」): a confirmed version checked before
 # it is checked once more.
-PLAYERS_SINCE = datetime(2026, 12, 5, 15, 40, tzinfo=timezone.utc)
+PLAYERS_SINCE = datetime(2026, 12, 5, 15, 10, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
