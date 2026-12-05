@@ -314,3 +314,16 @@ def test_the_demo_and_early_edition_are_published_while_the_product_is_current()
     row = normalize_game(game(), START, END, CHECKED, store_state=current)
     assert row["platform_demos"]["PS5"]["released_at"] == "2027-02-14T16:00:00Z"
     assert row["platform_early_access"]["PS5"]["edition"] == "數位豪華版"
+
+
+def test_checks_from_before_the_demo_and_aliases_are_repeated_once_for_upcoming_versions():
+    before, after, today = "2026-12-05T07:24:23Z", "2026-12-05T09:00:00Z", date(2026, 12, 5)
+    # Upcoming, or without a PS5 day: once more now, then the usual turns.
+    for release in (date(2026, 12, 20), date(2027, 3, 2), None):
+        assert S.is_due(state(checked=before), game(), release, today)
+        assert not S.is_due(state(checked=after), game(), release, today)
+        assert S.is_due(state(checked=before, evidence=None, outcome="unconfirmed"), game(), release, today)
+    # Released versions keep their own turns.
+    assert not S.is_due(state(checked=before), game(), date(2026, 10, 1), today)
+    # Before the change there was nothing to repeat.
+    assert not S.is_due(state(checked="2026-11-29T03:00:00Z"), game(), date(2027, 3, 2), date(2026, 11, 30))
