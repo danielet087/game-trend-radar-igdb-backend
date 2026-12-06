@@ -560,13 +560,48 @@ def test_the_page_names_the_games_demo_and_an_edition_that_plays_early():
 def test_a_products_own_page_gives_its_time():
     page = own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", name="遊戲 DEMO")
     assert ps.parse_product_release(page, DEMO) == {"name": "遊戲 DEMO", "classification": "DEMO", "edition": None,
-                                                    "release_time_utc": "2027-02-14T16:00:00Z"}
+                                                    "release_time_utc": "2027-02-14T16:00:00Z", "price": None}
     assert ps.parse_product_release(own_page(DELUXE, "2027-02-26T16:00:00Z", "PREMIUM_EDITION", "數位豪華版",
                                              name="遊戲 數位豪華版"), DELUXE)["edition"] == "數位豪華版"
     for bad in (own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", locale="en-tw"), own_page(DEMO, None, "DEMO"),
                 own_page(DEMO, "2027-02-14T16:00:00", "DEMO"), own_page(DEMO, "2027-02-14T16:00:00Z", "DEMO", name="")):
         assert ps.parse_product_release(bad, DEMO) is None
     assert ps.parse_product_release(page, DELUXE) is None
+
+
+def edition_page(own, *others, refs=True):
+    """An edition's own page as the store sends it (進擊的巨人３'s 數位豪華版, 2026-12-06): its purchase
+    button in three documents (one without the price), the game's and the demo's buttons beside it."""
+    key = f"GameCTA:PREORDER:BUY_NOW:{DELUXE}-H001:OUTRIGHT"
+    row = {"id": DELUXE, "__typename": "Product", "name": "遊戲 數位豪華版", "releaseDate": "2027-02-26T16:00:00Z",
+           "storeDisplayClassification": "PREMIUM_EDITION", "edition": {"name": "數位豪華版"},
+           **({"webctas": [{"__ref": key}]} if refs else {})}
+    def document(ctas):
+        return {"args": {"productId": DELUXE}, "overrides": {"locale": "zh-hant-tw"},
+                "cache": {"Product:" + DELUXE: row, **ctas}}
+    bare = {key: {"type": "PREORDER", "meta": {"preOrder": True}}}
+    priced = {key: {"type": "PREORDER", "price": own}}
+    beside = {f"GameCTA:{kind}:{kind}:{product}-H001": {"type": kind, "price": price} for kind, product, price in others}
+    return "".join('<script type="application/json">' + json.dumps(document(ctas)) + '</script>'
+                   for ctas in (bare, priced, {**priced, **beside}))
+
+
+def twd(cents, final=None, **changes):
+    return {"basePriceValue": cents, "discountedValue": cents if final is None else final, "currencyCode": "TWD",
+            "serviceBranding": ["NONE"], "isTiedToSubscription": False, "isFree": cents == 0, "endTime": None, **changes}
+
+
+def test_an_editions_own_page_gives_its_own_price():
+    beside = (("PREORDER", "HP0001-PPSA12345_00-GAME000000000000", twd(199100)), ("DOWNLOAD_DEMO", DEMO, twd(0)))
+    assert ps.parse_product_release(edition_page(twd(267000), *beside), DELUXE)["price"] == {
+        "currency": "TWD", "status": "preorder", "regular_cents": 267000, "final_cents": 267000,
+        "discount_ends_at": None}
+    assert ps.parse_product_release(edition_page(twd(267000, 213600)), DELUXE)["price"]["final_cents"] == 213600
+    # Without its own button, with a PS Plus price only, or with a price in another currency: no price.
+    for page in (edition_page(twd(267000), *beside, refs=False), edition_page(twd(267000, isTiedToSubscription=True)),
+                 edition_page(twd(267000, currencyCode="HKD"))):
+        found = ps.parse_product_release(page, DELUXE)
+        assert found["edition"] == "數位豪華版" and found["price"] is None
 
 
 def test_the_demo_and_early_edition_get_their_times_from_their_own_pages():
@@ -580,6 +615,11 @@ def test_the_demo_and_early_edition_get_their_times_from_their_own_pages():
                                 "released_at": "2027-02-14T16:00:00Z"}
     assert resolved["early_access"] == {"product_id": DELUXE, "edition": "數位豪華版", "title": "遊戲 數位豪華版",
                                         "source_url": ps.product_page_url(DELUXE), "starts_at": "2027-02-26T16:00:00Z"}
+    # With its own price on its page, the edition carries it.
+    priced = dict(pages, **{ps.product_page_url(DELUXE): edition_page(twd(267000))})
+    assert ps.resolve_extras(found, priced.get)["early_access"]["price"] == {
+        "currency": "TWD", "status": "preorder", "regular_cents": 267000, "final_cents": 267000,
+        "discount_ends_at": None}
     # Opening with the game is not early; a page that is gone has none; one not read stands in for the stored one.
     pages[ps.product_page_url(DELUXE)] = own_page(DELUXE, "2027-03-01T16:00:00Z", "PREMIUM_EDITION", "數位豪華版")
     pages[ps.product_page_url(DEMO)] = ""

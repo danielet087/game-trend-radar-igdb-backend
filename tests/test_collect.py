@@ -417,7 +417,9 @@ def test_a_taiwan_products_demo_and_early_edition_are_published_and_rebuilt_by_t
     extras = {"demo": {"product_id": demo_id, "title": "Game 2 DEMO", "source_url": page + demo_id,
                        "released_at": "2026-10-01T16:00:00Z"},
               "early_access": {"product_id": deluxe_id, "edition": "數位豪華版", "title": "Game 2 數位豪華版",
-                               "source_url": page + deluxe_id, "starts_at": "2027-02-26T16:00:00Z"}}
+                               "source_url": page + deluxe_id, "starts_at": "2027-02-26T16:00:00Z",
+                               "price": {"currency": "TWD", "status": "preorder", "regular_cents": 267000,
+                                         "final_cents": 267000, "discount_ends_at": None}}}
     class Store:
         def investigate(self, games):
             return {"request_count": 3, "games": {"igdb:2": taiwan_result(games[0], **extras)}}
@@ -429,10 +431,14 @@ def test_a_taiwan_products_demo_and_early_edition_are_published_and_rebuilt_by_t
                                              "checked_at": "2026-10-04T03:00:00Z"}}
     assert row["platform_early_access"]["PS5"]["starts_at"] == "2027-02-26T16:00:00Z"
     assert row["platform_early_access"]["PS5"]["release_time_utc"] == "2027-03-01T16:00:00Z"
+    assert row["platform_early_access"]["PS5"]["price"] == {
+        "currency": "TWD", "free": False, "final_cents": 267000, "status": "preorder",
+        "source": "PlayStation Store 台灣", "source_url": page + deluxe_id, "checked_at": "2026-10-04T03:00:00Z"}
     now = datetime(2026, 10, 4, 3, 30, tzinfo=timezone.utc)
     validate_bundle(dict(zip(FILES, (master, public, status))), now=now)
     for forge in (lambda m, p: p["platform_demos"]["PS5"].update(released_at="2026-09-01T16:00:00Z"),
                   lambda m, p: p["platform_early_access"]["PS5"].update(starts_at="2027-02-01T16:00:00Z"),
+                  lambda m, p: p["platform_early_access"]["PS5"]["price"].update(final_cents=99000),
                   lambda m, p: m["official_store"]["PS5"]["evidence"]["early_access"].update(starts_at="2027-03-02T00:00:00Z")):
         bundle = deepcopy((master, public, status))
         forge(bundle[0]["games"]["igdb:2"], bundle[1]["games"][0])

@@ -293,6 +293,21 @@ def test_a_products_demo_and_early_edition_come_along_when_they_hold_up():
     assert "early_access" not in S.valid_evidence(evidence(early_access=early(), release_time_utc=None, date=None))
 
 
+DELUXE_PRICE = {"currency": "TWD", "status": "preorder", "regular_cents": 267000, "final_cents": 267000,
+                "discount_ends_at": None}
+
+
+def test_an_editions_own_price_comes_along_when_it_holds_up():
+    kept = S.valid_evidence(evidence(early_access=early(price=DELUXE_PRICE)))
+    assert kept["early_access"] == early(price=DELUXE_PRICE)
+    # A price that does not hold up is left out; the edition stays.
+    for price in (dict(DELUXE_PRICE, currency="HKD"), dict(DELUXE_PRICE, final_cents=300000),
+                  dict(DELUXE_PRICE, status="soon"), "NT$2,670"):
+        assert S.valid_evidence(evidence(early_access=early(price=price)))["early_access"] == early(), price
+    # Anything else beside it: no edition.
+    assert "early_access" not in S.valid_evidence(evidence(early_access=early(price=DELUXE_PRICE, extra=1)))
+
+
 def test_a_demo_or_edition_not_read_today_keeps_the_stored_one_for_that_product():
     previous = state(evidence=evidence(demo=demo(), early_access=early()))
     unread = evidence(demo={"product_id": DEMO, "unread": True}, early_access={"product_id": DELUXE, "unread": True})
@@ -313,6 +328,17 @@ def test_the_demo_and_early_edition_are_published_while_the_product_is_current()
         "edition": "數位豪華版", "title": "A game 數位豪華版", "url": early()["source_url"],
         "starts_at": "2027-02-26T16:00:00Z", "release_time_utc": "2027-03-01T16:00:00Z",
         "source": S.SOURCE_NAME, "checked_at": CHECKED}}
+    # With its own price, the edition's row carries it like platform_prices.
+    priced = state(evidence=evidence(early_access=early(price=DELUXE_PRICE)))
+    assert S.platform_early_access(priced, CHECKED)["PS5"]["price"] == {
+        "currency": "TWD", "free": False, "final_cents": 267000, "status": "preorder", "source": S.SOURCE_NAME,
+        "source_url": early()["source_url"], "checked_at": CHECKED}
+    sale = state(evidence=evidence(early_access=early(price=dict(DELUXE_PRICE, final_cents=213600,
+                                                                  discount_ends_at="2026-10-10T15:59:00Z"))))
+    assert S.platform_early_access(sale, CHECKED)["PS5"]["price"] == {
+        "currency": "TWD", "free": False, "final_cents": 213600, "status": "preorder", "source": S.SOURCE_NAME,
+        "source_url": early()["source_url"], "checked_at": CHECKED, "original_cents": 267000, "discount_pct": 20,
+        "discount_ends_at": "2026-10-10T15:59:00Z"}
     stale = "2026-10-19T03:00:01Z"
     assert S.platform_demos(current, stale) == {} and S.platform_early_access(current, stale) == {}
     assert S.platform_demos(state(), CHECKED) == {} and S.platform_early_access(None, CHECKED) == {}
@@ -333,6 +359,18 @@ def test_checks_from_before_the_demo_and_aliases_are_repeated_once_for_upcoming_
     assert not S.is_due(state(checked=before, evidence=read), game(), date(2026, 10, 1), today)
     # Before the change there was nothing to repeat.
     assert not S.is_due(state(checked="2026-11-29T03:00:00Z"), game(), date(2027, 3, 2), date(2026, 11, 30))
+
+
+def test_an_upcoming_version_whose_early_edition_has_no_price_is_checked_once_more():
+    before, after, today = "2026-12-06T08:00:00Z", "2026-12-06T09:40:00Z", date(2026, 12, 6)
+    unpriced = evidence(players=PLAYERS, early_access=early())
+    for release in (date(2026, 12, 10), None):
+        assert S.is_due(state(checked=before, evidence=unpriced), game(), release, today)
+        assert not S.is_due(state(checked=after, evidence=unpriced), game(), release, today)
+    # One with its price, one without an edition, or one already out keeps its turns.
+    for read, release in ((evidence(players=PLAYERS, early_access=early(price=DELUXE_PRICE)), date(2026, 12, 10)),
+                          (evidence(players=PLAYERS), date(2026, 12, 10)), (unpriced, date(2026, 12, 1))):
+        assert not S.is_due(state(checked=before, evidence=read), game(), release, today)
 
 
 def test_a_version_out_before_the_calendar_is_an_earlier_release_never_on_the_calendar():

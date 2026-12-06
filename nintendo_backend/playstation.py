@@ -483,10 +483,14 @@ def product_page_url(product):
 
 def parse_product_release(html, product):
     """A product's own Taiwan page: {"name", "edition", "classification",
-    "release_time_utc"} for exactly that product, or None."""
+    "release_time_utc", "price"} for exactly that product, or None.
+
+    The price is the product's own, from its purchase buttons (_price), or None:
+    an edition's page lists the game's and the demo's prices too (2026-12-06,
+    進擊的巨人３'s 數位豪華版 page: NT$2,670, the game NT$1,991, the demo free)."""
     parser = _StoreHTML()
     parser.feed(html)
-    found = {}
+    found, documents, refs = {}, [], []
     for script in parser.scripts:
         try:
             document = json.loads(script)
@@ -496,9 +500,13 @@ def parse_product_release(html, product):
                 or not isinstance(document.get("args"), dict) or document["args"].get("productId") != product
                 or (document.get("overrides") or {}).get("locale") != "zh-hant-tw"):
             continue
+        documents.append(document)
         row = document["cache"].get("Product:" + product)
         if not isinstance(row, dict) or row.get("id") != product:
             continue
+        # The purchase buttons are listed in several documents; keep each once.
+        refs.extend(item for item in row.get("webctas") or []
+                    if isinstance(item, dict) and "__ref" in item and item not in refs)
         values = {"name": row.get("name"), "classification": row.get("storeDisplayClassification"),
                   "release": row.get("releaseDate"),
                   "edition": (row.get("edition") or {}).get("name") if isinstance(row.get("edition"), dict) else None}
@@ -519,7 +527,8 @@ def parse_product_release(html, product):
     edition = found.get("edition")
     return {"name": found["name"].strip(), "classification": found.get("classification"),
             "edition": edition.strip() if isinstance(edition, str) and 0 < len(edition.strip()) <= 120 else None,
-            "release_time_utc": stamp.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+            "release_time_utc": stamp.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "price": _price({"webctas": refs}, _cta_rows(documents))}
 
 
 def _cta_rows(documents):
@@ -794,7 +803,8 @@ def resolve_extras(found, read):
             if (info and info["classification"] not in {None, "DEMO"} and release
                     and _instant(info["release_time_utc"]) < release):
                 options.append({"product_id": item["product_id"], "edition": info["edition"], "title": info["name"],
-                                "source_url": url, "starts_at": info["release_time_utc"]})
+                                "source_url": url, "starts_at": info["release_time_utc"],
+                                **({"price": info["price"]} if info["price"] else {})})
         result["early_access"] = (min(options, key=lambda row: (row["starts_at"], row["product_id"])) if options
                                   else {"product_id": unread[0], "unread": True} if unread else None)
     return result

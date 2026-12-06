@@ -85,6 +85,10 @@ NAME_LANGUAGES_SINCE = datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)
 # not yet out is read once more, for a concept's own day or none (is_due); so is a
 # version past IGDB's day that the store never dated (歸零巡禮, 2026-12-06 16:02).
 STORE_DATES_SINCE = datetime(2026, 12, 6, 7, 30, tzinfo=timezone.utc)
+# From this time an early edition's own price is read (the owner, 2026-12-06:
+# 「豪華版價錢也附上」): an upcoming version whose edition has none is checked
+# once more at once, not at its next turn (進擊的巨人３'s opens 12/07 00:00).
+EDITION_PRICES_SINCE = datetime(2026, 12, 6, 9, 30, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -177,15 +181,22 @@ def valid_demo(value):
 
 
 def valid_early_access(value, release_time_utc):
-    """An edition that opens before the game's own release time, normalized; None when anything is off."""
+    """An edition that opens before the game's own release time, normalized; None when anything is off.
+
+    Its own price on its page comes along when it holds up (2026-12-06, the owner:
+    「豪華版價錢也附上」)."""
     release = _stamp(release_time_utc)
-    if (not isinstance(value, dict) or set(value) != {"product_id", "edition", "title", "source_url", "starts_at"}
+    keys = {"product_id", "edition", "title", "source_url", "starts_at"}
+    if (not isinstance(value, dict) or not keys <= set(value) <= keys | {"price"}
             or not isinstance(value["product_id"], str) or not re.fullmatch(PRODUCT_ID, value["product_id"])
             or value["source_url"] != product_page_url(value["product_id"]) or not _valid_title(value["title"])
             or (value["edition"] is not None and not _valid_title(value["edition"], 120))
             or _stamp(value["starts_at"]) is None or release is None or not _stamp(value["starts_at"]) < release):
         return None
-    return dict(value)
+    result = {key: value[key] for key in keys}
+    if value.get("price") is not None and (price := valid_price(value["price"], "TWD")):
+        result["price"] = price
+    return result
 
 
 def valid_evidence(value):
@@ -658,6 +669,10 @@ def is_due(state, game, release_day, today, until=None):
             and not entry["evidence"].get("complete")
             and not set(entry["evidence"].get("supported_languages") or []) & _CHINESE):
         return True  # Once more, for the languages its names list (NAME_LANGUAGES_SINCE).
+    if (today >= EDITION_PRICES_SINCE.date() and _stamp(entry["checked_at"]) < EDITION_PRICES_SINCE
+            and (release_day is None or release_day >= today) and isinstance(entry.get("evidence"), dict)
+            and isinstance(entry["evidence"].get("early_access"), dict) and "price" not in entry["evidence"]["early_access"]):
+        return True  # Once more, for the early edition's own price (EDITION_PRICES_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
@@ -841,14 +856,17 @@ def platform_play_modes(state, checked_at):
 
 
 def platform_early_access(state, checked_at):
-    """The PS5 edition that plays early while its Taiwan product is current: {"PS5": row} or {}."""
+    """The PS5 edition that plays early while its Taiwan product is current: {"PS5": row} or {}.
+
+    With the edition's own price as platform_prices has them, when its page gave one."""
     evidence, confirmed = current_evidence(state, checked_at)
     early = (evidence or {}).get("early_access")
     if not early:
         return {}
+    price = public_price(early.get("price"), confirmed, checked_at, SOURCE_NAME, early["source_url"])
     return {"PS5": {"edition": early["edition"], "title": early["title"], "url": early["source_url"],
                     "starts_at": early["starts_at"], "release_time_utc": evidence["release_time_utc"],
-                    "source": SOURCE_NAME, "checked_at": confirmed}}
+                    "source": SOURCE_NAME, "checked_at": confirmed, **({"price": price} if price else {})}}
 
 
 def summary(states, report, catalog_rows, due_count, checked_at):
