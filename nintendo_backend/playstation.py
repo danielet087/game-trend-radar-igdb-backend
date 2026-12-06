@@ -432,6 +432,7 @@ def _concept_release(parser, documents, match, region, *, announced=True):
 
 _PRICE_CTAS = {"ADD_TO_CART", "PREORDER", "PURCHASE"}
 # An edition feature saying it plays before the release: 3-Day Early Access, 搶先暢享(發售前72小時).
+# It only puts the edition first among the game's premium editions; their own pages' times decide.
 _EARLY_FEATURE = re.compile(r"\bearly\b|搶先|提前|先行", re.I)
 MAX_EXTRAS = 3
 
@@ -444,12 +445,20 @@ def _is_demo(row):
     return row.get("storeDisplayClassification") == "DEMO" and row.get("topCategory") in (None, "DEMO") and _ps5(row)
 
 
-def _plays_early(row):
+def _premium_edition(row):
+    """A premium edition of the PS5 game, which may play early whatever its features say:
+    its own page's time decides (resolve_extras). The owner, 2026-12-06 19:37: 古墓奇兵：
+    亞特蘭提斯遺跡's 豪華版 lists 「基本遊戲」「巴黎逃犯服（率先解鎖）」 and says its 48 hours
+    only on its own page, so a features test never read it."""
     edition = row.get("edition") or {}
-    features = edition.get("features")
     return ((row.get("storeDisplayClassification") == "PREMIUM_EDITION" or edition.get("type") == "PREMIUM")
-            and row.get("topCategory") in (None, "GAME") and _ps5(row) and isinstance(features, list)
-            and any(isinstance(feature, str) and _EARLY_FEATURE.search(feature) for feature in features))
+            and row.get("topCategory") in (None, "GAME") and _ps5(row))
+
+
+def _says_early(row):
+    features = (row.get("edition") or {}).get("features")
+    return isinstance(features, list) and any(isinstance(feature, str) and _EARLY_FEATURE.search(feature)
+                                              for feature in features)
 
 
 def _siblings(documents, concept_ref, product_id):
@@ -691,9 +700,10 @@ def parse_store_metadata(html, url):
         demos = [row["id"] for row in others if _is_demo(row)]
         if len(demos) == 1:
             result["demo"] = {"product_id": demos[0]}
-        early = sorted(row["id"] for row in others if _plays_early(row))
+        # Every premium edition, those whose features say early first, up to MAX_EXTRAS pages.
+        early = sorted((row for row in others if _premium_edition(row)), key=lambda row: (not _says_early(row), row["id"]))
         if early:
-            result["early_access"] = [{"product_id": product_id} for product_id in early[:MAX_EXTRAS]]
+            result["early_access"] = [{"product_id": row["id"]} for row in early[:MAX_EXTRAS]]
     if region == "taiwan" and (price := _price(product, _cta_rows(documents))):
         result["price"] = price
     release = product.get("releaseDate")

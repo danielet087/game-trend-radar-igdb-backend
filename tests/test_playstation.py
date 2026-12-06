@@ -544,9 +544,18 @@ def test_the_page_names_the_games_demo_and_an_edition_that_plays_early():
     page = html(extra={"args": {"productId": PRODUCT}, "overrides": {"locale": "en-tw"},
                        "cache": {"Product:" + DEMO: TRIAL, "Product:" + DELUXE: EARLY}})
     assert ps.parse_store_metadata(page, URL)["demo"] == {"product_id": DEMO}
-    # An edition without early play, two demos, another concept's or the Hong Kong store's: none.
+    # A premium edition whose features say nothing of early play is read too: its own page's
+    # time decides (2026-12-06, 古墓奇兵：亞特蘭提斯遺跡's 豪華版).
     plain = sibling(DELUXE, "A game Digital Deluxe Edition", "PREMIUM_EDITION", features=["A game", "Art book"])
-    assert "early_access" not in ps.parse_store_metadata(concept_page(plain), CONCEPT_URL)
+    assert ps.parse_store_metadata(concept_page(plain), CONCEPT_URL)["early_access"] == [{"product_id": DELUXE}]
+    # Beyond MAX_EXTRAS, those whose features say early come first.
+    more = [sibling(f"HP0001-PPSA12345_00-DELUXE000000000{n}", "A game Edition", "PREMIUM_EDITION", features=["Art book"])
+            for n in range(1, 4)]
+    said = sibling("HP0001-PPSA12345_00-ULTIMATE00000000", "A game Ultimate Edition", "PREMIUM_EDITION",
+                   features=["A game", "48 小時提前遊玩"])
+    assert ps.parse_store_metadata(concept_page(*more, said), CONCEPT_URL)["early_access"] == [
+        {"product_id": "HP0001-PPSA12345_00-ULTIMATE00000000"}, {"product_id": more[0]["id"]}, {"product_id": more[1]["id"]}]
+    # Two demos, another concept's or the Hong Kong store's: none.
     twice = sibling("HP0001-PPSA99999_00-DEMO000000000001", "A game DEMO 2", "DEMO", top="DEMO")
     assert "demo" not in ps.parse_store_metadata(concept_page(TRIAL, twice), CONCEPT_URL)
     other = {**TRIAL, "concept": {"__ref": "Concept:10000002"}}
@@ -620,7 +629,16 @@ def test_the_demo_and_early_edition_get_their_times_from_their_own_pages():
     assert ps.resolve_extras(found, priced.get)["early_access"]["price"] == {
         "currency": "TWD", "status": "preorder", "regular_cents": 267000, "final_cents": 267000,
         "discount_ends_at": None}
-    # Opening with the game is not early; a page that is gone has none; one not read stands in for the stored one.
+    # 古墓奇兵：亞特蘭提斯遺跡 (2026-12-06): its 豪華版's features say nothing of early play,
+    # its own page opens 48 hours before the game (02/11 02:00, the game 02/13 02:00).
+    tomb = "UP5267-PPSA29000_00-TRLOADELX0000000"
+    atlantis = {"release_time_utc": "2027-02-12T18:00:00Z", "early_access": [{"product_id": tomb}]}
+    read = {ps.product_page_url(tomb): own_page(tomb, "2027-02-10T18:00:00Z", "PREMIUM_EDITION", "豪華版",
+                                                 name="古墓奇兵：亞特蘭提斯遺跡 豪華版")}.get
+    assert ps.resolve_extras(atlantis, read)["early_access"] == {
+        "product_id": tomb, "edition": "豪華版", "title": "古墓奇兵：亞特蘭提斯遺跡 豪華版",
+        "source_url": ps.product_page_url(tomb), "starts_at": "2027-02-10T18:00:00Z"}
+    # Opening with the game is not early (a plain 豪華版); a page that is gone has none; one not read stands in for the stored one.
     pages[ps.product_page_url(DELUXE)] = own_page(DELUXE, "2027-03-01T16:00:00Z", "PREMIUM_EDITION", "數位豪華版")
     pages[ps.product_page_url(DEMO)] = ""
     resolved = ps.resolve_extras(found, pages.get)
