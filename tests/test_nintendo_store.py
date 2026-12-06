@@ -367,6 +367,25 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
     assert next(row for row in public["games"] if row["igdb_id"] == 1001)["releases"][0]["region"] == "japan"
 
 
+def test_a_version_with_japans_day_alone_is_looked_for_on_the_taiwan_and_hong_kong_lists_for_a_month():
+    # The owner, 2026-12-06 21:05: 「後端還會持續追蹤一個月 有沒有台灣、香港商店頁／則一個月後就停止追蹤
+    # 只保留日本商店頁」. Japan's day 11/12 while the lists are down.
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-12")]})
+    (master, public, _), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"))
+    meta = lambda rows: next(row for row in rows["games"] if row["igdb_id"] == 1001)
+    assert meta(public)["releases"][0]["region"] == "japan"
+    # 12/12 (Japan's day + 30) the lists still count: Taiwan's day and shop. From 12/13 they do not.
+    for day, region in ((date(2026, 12, 12), "taiwan"), (date(2026, 12, 13), "japan")):
+        checked = f"{day.isoformat()}T00:30:00Z"
+        (later_master, later, status), _ = collected(previous=master, checked_at=checked, start=day, japan=Japan({}))
+        assert meta(later)["releases"][0]["region"] == region, day
+        if region == "japan":
+            assert meta(later)["platform_urls"]["NS2"] == JAPAN_URL
+            assert not S.nintendo_products(later_master["games"]["igdb:1001"].get(S.FIELD))
+        validate_bundle(dict(zip(FILES, (later_master, later, status))),
+                        now=datetime(day.year, day.month, day.day, 0, 45, tzinfo=timezone.utc))
+
+
 def test_a_taiwan_day_comes_first_and_japans_day_lets_it_match_a_far_igdb_day():
     far = metaphor(release_dates=[{"id": 11, "platform": {"id": 508}, "category": 0, "date": stamp("2027-03-01"), "region": 8}])
     # IGDB's 3/1 is 109 days from Nintendo Taiwan's 11/12: no match without another day to go by.

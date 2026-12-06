@@ -161,6 +161,22 @@ def load_existing(path):
     return existing
 
 
+# A version with Nintendo Japan's day alone (no Taiwan or Hong Kong product) is
+# looked for on the Taiwan and Hong Kong lists until this many days after that
+# day, that day included; then it keeps Japan's day and shop (the owner,
+# 2026-12-06 21:05: 「後端還會持續追蹤一個月 有沒有台灣、香港商店頁／則一個月後
+# 就停止追蹤 只保留日本商店頁」).
+JAPAN_ONLY_DAYS = 30
+
+
+def japan_only_done(official, japan, platform, checked_at, today):
+    """Whether a version's Japan-only day is over a month behind it."""
+    if any(code == platform for code, _ in official_store.nintendo_products(official)):
+        return False
+    product, _ = nintendo_japan.current(japan, platform, checked_at)
+    return bool(product) and today > date.fromisoformat(product["date"]) + timedelta(days=JAPAN_ONLY_DAYS)
+
+
 def nintendo_reads(taiwan_client, schedule_client, search_client=None):
     """Today's Nintendo pages: {page URL: {"status", "entries"}} (entries in the schedules' shape)."""
     unread = {"status": "unavailable", "entries": None}
@@ -383,7 +399,10 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         merged_states = {}
         for key, (raw, row, days) in games.items():
             current = states.get(key, row.get(official_store.FIELD))
+            japan = japan_states.get(key, row.get(nintendo_japan.FIELD))
             for code in days:
+                if japan_only_done(current, japan, code, checked_at, today):
+                    continue  # Japan's day alone for over a month: no longer looked for (JAPAN_ONLY_DAYS).
                 current = official_store.merge_nintendo(current, raw, code, read, matched.get(key, {}).get(code),
                                                         checked_at) or current
             merged_states[key] = current
