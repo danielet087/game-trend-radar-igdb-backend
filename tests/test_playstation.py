@@ -48,10 +48,13 @@ def test_concept_metadata_is_scoped_to_its_exact_product_and_concept():
 
 
 def test_generic_chinese_suffix_retains_unknown_scripts_when_language_metadata_is_empty():
+    # 「(English/Chinese Ver.)」 lists English and Chinese without a script (2026-12-06: 「Ver.」 is read).
     product = metadata(screenLanguagesByPlatform=[{"platform": "PS5", "screenLanguages": []}])
     result = ps.parse_store_metadata(html(product), URL)
-    assert result["supported_languages"] == ["zh"] and result["complete"] is False
-    assert result["evidence_type"] == "official_chinese_unspecified"
+    assert result["supported_languages"] == ["en", "zh"] and result["complete"] is False
+    assert result["evidence_type"] == "official_product_languages"
+    alone = ps.parse_store_metadata(html({**product, "name": "A game (Chinese Ver.)"}), URL)
+    assert alone["supported_languages"] == ["zh"] and alone["evidence_type"] == "official_chinese_unspecified"
 
 
 def test_explicit_chinese_script_names_in_exact_native_product_title_are_positive_partial_evidence():
@@ -247,7 +250,7 @@ def test_actual_concept_args_and_vendor_codes_use_displayed_single_native_langua
     body = '<script type="application/json">' + json.dumps(doc) + '</script>' \
            '<dd data-qa="gameInfo#releaseInformation#subtitles-value">Chinese (Traditional), English</dd>'
     support = ps.parse_store_metadata(body, "https://store.playstation.com/en-tw/concept/10000001")
-    assert support["complete"] is False and support["supported_languages"] == ["zh"]
+    assert support["complete"] is False and support["supported_languages"] == ["en", "zh"]
 
 
 CONCEPT = "10000001"
@@ -601,3 +604,29 @@ def test_the_products_player_counts_come_from_its_notices():
     for value in (notices(), notices(("NO_OF_PLAYERS", "many")), {"PS5": None, "PS4": None}):
         found = ps.parse_store_metadata(html(metadata(compatibilityNoticesByPlatform=value)), URL)
         assert found["product_id"] == PRODUCT and "players" not in found
+
+
+# 2026-12-06, the owner: 「直接修」 — six PS5 versions whose names list languages showed
+# 語言待確認: a list without Chinese was dropped, and 「… Ver.」 was not read.
+def test_a_names_language_list_counts_without_chinese_and_with_the_games_other_editions():
+    plain = {"platform": "PS5", "screenLanguages": []}
+    english = ps.parse_store_metadata(html(metadata(name="Look Outside (English)", screenLanguagesByPlatform=[plain])), URL)
+    assert english["supported_languages"] == ["en"] and english["complete"] is False
+    assert english["evidence_type"] == "official_product_languages"
+    # Tropico 7: the standard edition lists English, Korean and Japanese; its deluxe edition Chinese too.
+    base = metadata(name="Tropico 7 (English, Korean, Japanese)", screenLanguagesByPlatform=[plain])
+    deluxe = sibling(DELUXE, "Tropico 7 - Deluxe Edition (English/Chinese/Korean/Japanese Ver.)", "PREMIUM_EDITION",
+                     edition_type="PREMIUM")
+    page = concept_page(deluxe).replace(json.dumps(metadata()), json.dumps(base))
+    found = ps.parse_store_metadata(page, CONCEPT_URL)
+    assert found["product_id"] == PRODUCT and found["supported_languages"] == ["en", "ko", "ja", "zh"]
+    assert found["complete"] is False and found["evidence_type"] == "official_product_languages"
+    # An edition naming a script settles it; a demo's or an unknown label's name does not count.
+    scripts = sibling(DELUXE, "Tropico 7 - Deluxe Edition (Traditional Chinese, English)", "PREMIUM_EDITION")
+    page = concept_page(scripts).replace(json.dumps(metadata()), json.dumps(base))
+    assert ps.parse_store_metadata(page, CONCEPT_URL)["supported_languages"] == ["en", "ko", "ja", "zh-Hant"]
+    demo = sibling(DEMO, "Tropico 7 Demo (Chinese Ver.)", "DEMO", top="DEMO")
+    page = concept_page(demo).replace(json.dumps(metadata()), json.dumps(base))
+    assert ps.parse_store_metadata(page, CONCEPT_URL)["supported_languages"] == ["en", "ko", "ja"]
+    unknown = metadata(name="A game (English, Klingon)", screenLanguagesByPlatform=[plain])
+    assert ps.parse_store_metadata(html(unknown), URL)["supported_languages"] == []

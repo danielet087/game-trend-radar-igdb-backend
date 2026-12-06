@@ -233,6 +233,56 @@ _LANGUAGES = {
 }
 
 
+# The languages a product name lists at its end: 「(English, Korean, Japanese)」,
+# 「(English/Chinese/Korean/Japanese Ver.)」 (slashes or commas; a closing
+# 「Ver.」 or 「Version」 dropped).
+_VERSION_WORD = re.compile(r"\s*\b(?:Ver\.?|Version)\s*$", re.I)
+# A game's PS5 editions in its concept (not a demo, an add-on or another platform's).
+_EDITIONS = {"FULL_GAME", "PREMIUM_EDITION", "GAME_BUNDLE"}
+_CHINESE_CODES = {"zh", "zh-Hant", "zh-Hans"}
+
+
+def _name_languages(name):
+    """The codes of the languages a product name lists at its end, or [] when any label is unknown."""
+    suffix = re.search(r"\(([^()]*)\)\s*$", name) if isinstance(name, str) else None
+    if not suffix:
+        return []
+    labels = [label.strip() for label in re.split(r"[/,]", _VERSION_WORD.sub("", suffix[1].strip()))]
+    if not labels or not all(label in _LANGUAGES for label in labels):
+        return []
+    return list(dict.fromkeys(_LANGUAGES[label] for label in labels))
+
+
+def _edition_names(documents, product):
+    """The product's name, then its concept's other PS5 editions' names."""
+    names = [product["name"]]
+    if product.get("concept_ref"):
+        names += [row["name"] for row in _siblings(documents, product["concept_ref"], product["id"])
+                  if isinstance(row.get("name"), str) and row.get("storeDisplayClassification") in _EDITIONS
+                  and "PS5" in (row.get("platforms") or [])]
+    return names
+
+
+def _names_languages(names):
+    """The languages the game's edition names list (the owner, 2026-12-06: 「直接修」).
+
+    A list proves the languages it names, not that others are missing, so it
+    stays partial, with or without Chinese (「(English)」 is English). Any
+    edition naming Chinese means the game has it (Tropico 7's standard edition
+    lists English, Korean and Japanese; its deluxe edition Chinese too), and a
+    name only saying 「Chinese」 leaves the script open.
+    """
+    codes = list(dict.fromkeys(code for name in names for code in _name_languages(name)))
+    if not set(codes) & _CHINESE_CODES and any(re.search(r"\([^)]*\bChinese\b[^)]*\)", name, re.I) for name in names):
+        codes.append("zh")
+    if set(codes) & {"zh-Hant", "zh-Hans"}:
+        codes = [code for code in codes if code != "zh"]
+    if not codes:
+        return None
+    return {"supported_languages": codes,
+            "evidence_type": "official_chinese_unspecified" if codes == ["zh"] else "official_product_languages"}
+
+
 def _concept_release(parser, documents, match, region):
     """Read an announced native concept only with a displayed UTC instant.
 
@@ -345,7 +395,7 @@ def _siblings(documents, concept_ref, product_id):
             concept = row.get("concept")
             if isinstance(concept, dict) and isinstance(concept.get("__ref"), str):
                 merged["concept_ref"] = concept["__ref"]
-            for field in ("storeDisplayClassification", "topCategory", "platforms"):
+            for field in ("storeDisplayClassification", "topCategory", "platforms", "name"):
                 if field in row:
                     merged[field] = deepcopy(row[field])
             if isinstance(row.get("edition"), dict):
@@ -589,18 +639,10 @@ def parse_store_metadata(html, url):
                     result["supported_languages"] = list(dict.fromkeys(_LANGUAGES[label] for label in labels))
                     result["complete"] = True
                     result["evidence_type"] = "official_product_languages"
-    if not result["supported_languages"]:
-        suffix = re.search(r"\(([^()]*)\)\s*$", product["name"])
-        labels = [label.strip() for label in re.split(r"[/,]", suffix[1])] if suffix else []
-        if (labels and any(label in {"Traditional Chinese", "Simplified Chinese"} for label in labels)
-                and all(label in _LANGUAGES for label in labels)):
-            # An exact native product title can prove listed languages, but its
-            # abbreviated label does not prove that unlisted languages lack support.
-            result.update(supported_languages=list(dict.fromkeys(_LANGUAGES[label] for label in labels)),
-                          evidence_type="official_product_languages")
-    if not result["supported_languages"] and re.search(r"\([^)]*\bChinese\b[^)]*\)", product["name"], re.I):
-        # A generic Chinese storefront suffix cannot prove script variants.
-        result.update(supported_languages=["zh"], evidence_type="official_chinese_unspecified")
+    if not result["supported_languages"] and (named := _names_languages(_edition_names(documents, product))):
+        # The names prove the languages they list, never a complete list; a
+        # generic Chinese label cannot prove either script.
+        result.update(named)
     if players:
         result["players"] = players
     return result

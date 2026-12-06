@@ -65,6 +65,11 @@ NUMBERS_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
 # Coral Island's PS5 version shows 「多人」): a confirmed version checked before
 # it is checked once more.
 PLAYERS_SINCE = datetime(2026, 12, 5, 15, 10, tzinfo=timezone.utc)
+# From this time a product name's language list counts without Chinese, its
+# 「… Ver.」 form is read, and the game's other PS5 editions' names count too
+# (the owner, 2026-12-06: 「直接修」): a confirmed version whose languages
+# named no Chinese is checked once more.
+NAME_LANGUAGES_SINCE = datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -594,6 +599,11 @@ def is_due(state, game, release_day, today):
             and isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
             and "players" not in entry["evidence"]):
         return True  # Once more, for the product's player counts (PLAYERS_SINCE).
+    if (today >= NAME_LANGUAGES_SINCE.date() and _stamp(entry["checked_at"]) < NAME_LANGUAGES_SINCE
+            and isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
+            and not entry["evidence"].get("complete")
+            and not set(entry["evidence"].get("supported_languages") or []) & _CHINESE):
+        return True  # Once more, for the languages its names list (NAME_LANGUAGES_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
