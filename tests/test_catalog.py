@@ -375,3 +375,15 @@ def test_platform_added_later_records_history_and_preserves_original_release():
     assert [row["date"] for row in new["releases"]] == ["2027-01-01", "2027-03-01"]
     unchanged = normalize_game(new["raw"], START, END, "2026-10-05T16:00:00Z", previous=new)
     assert len(unchanged["platform_history"]) == 2
+
+
+def test_pc_days_are_igdbs_exact_windows_days_in_taiwan_time():
+    from nintendo_backend.catalog import pc_days
+    def row(day, platform=6, category=0, status=None):
+        stamp = int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp())
+        return {"platform": {"id": platform}, "category": category, "date": stamp, **({"status": {"name": status}} if status else {})}
+    game = {"release_dates": [row("2027-01-28T17:00:00"), row("2027-01-28T17:00:00"), row("2027-02-10T00:00:00", 167),
+                              row("2027-03-01T00:00:00", category=1), row("2027-05-01T00:00:00", status="Cancelled"),
+                              row("2027-04-01T00:00:00", 14), {"platform": 6, "date": 1}, "odd"]}
+    assert pc_days(game) == [date(2027, 1, 29)]  # 17:00 UTC is the next day in Taiwan.
+    assert pc_days({}) == pc_days(None) == []

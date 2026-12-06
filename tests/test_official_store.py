@@ -400,3 +400,29 @@ def test_a_version_whose_languages_named_no_chinese_is_checked_once_more_for_its
     for read in (evidence(supported_languages=["zh"], complete=False, evidence_type="official_chinese_unspecified",
                           players=PLAYERS), evidence(supported_languages=["en", "ja"], players=PLAYERS)):
         assert not S.is_due(state(checked=before, evidence=read), game(), date(2026, 10, 1), today)
+
+
+def test_a_games_prices_are_read_until_30_days_after_its_latest_day():
+    # 2026-12-06, the owner: all versions together, until the latest one's day + 30
+    # (Tropico 7: Steam 1/29 → 2/28); IGDB's PC day stands in for Steam's, 7 days later.
+    assert S.price_until([date(2027, 1, 28)]) == date(2027, 2, 27)
+    assert S.price_until([date(2027, 1, 28)], [date(2027, 1, 29)]) == date(2027, 3, 7)
+    assert S.price_until([date(2023, 11, 14), date(2026, 12, 8)]) == date(2027, 1, 7)
+    assert S.price_until([], [date(2026, 10, 30)]) == date(2026, 12, 6)
+    assert S.price_until([]) is None
+
+
+def test_an_old_ps5_versions_price_is_read_again_while_another_version_is_coming():
+    # Coral Island: PS5 2023-11-14, Switch 2 12/8 → its PS5 price is read every 3 days until 1/7.
+    old = date(2023, 11, 14)
+    def due(checked, today, until):
+        return S.is_due(state(checked=checked), game(), old, today, until)
+    assert due("2026-12-06T03:00:00Z", date(2026, 12, 9), date(2027, 1, 7))
+    assert not due("2026-12-07T03:00:00Z", date(2026, 12, 9), date(2027, 1, 7))  # Read 2 days ago.
+    assert due("2027-01-04T03:00:00Z", date(2027, 1, 7), date(2027, 1, 7))
+    assert not due("2027-01-04T03:00:00Z", date(2027, 1, 8), date(2027, 1, 7))  # Then no more,
+    assert not due("2026-12-06T03:00:00Z", date(2026, 12, 9), None)  # nor on its own day's 30 days.
+    # A PS5 version out 1/28 of a game whose PC day is 1/29: read past its own 30 days, to 3/7.
+    later = state(checked="2027-03-01T03:00:00Z")
+    assert S.is_due(later, game(), date(2027, 1, 28), date(2027, 3, 4), date(2027, 3, 7))
+    assert not S.is_due(later, game(), date(2027, 1, 28), date(2027, 3, 4))

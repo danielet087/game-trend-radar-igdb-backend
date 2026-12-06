@@ -151,6 +151,33 @@ def test_upcoming_games_are_checked_before_released_ones():
     assert requested == [3, 2, 1]
 
 
+def test_an_old_ps5_version_is_read_while_another_version_is_coming_and_30_days_after():
+    # 2026-12-06, the owner: 「從NS2平台被抓到要準備上市的時候 之前舊平台價格就要開始追蹤」,
+    # until 30 days after the latest version's day; an old version's day is one before the calendar.
+    def release(platform, year, month, day):
+        return {"platform": {"id": platform}, "category": 0, "y": year, "m": month, "d": day, "region": 8}
+    both = [{"id": 167}, {"id": 508}]
+    coming = ps5_game(1, platforms=both, release_dates=[release(167, 2025, 3, 1), release(508, 2026, 12, 20)])
+    done = ps5_game(2, platforms=both, release_dates=[release(167, 2025, 3, 1), release(508, 2026, 10, 10)])
+    def run(checked_at, previous=None):
+        api = Client([{"count": 2}, [{"id": 4, "game": 1, "platform": 508}, {"id": 5, "game": 2, "platform": 508}],
+                      {"count": 2}, [coming, done]])
+        requested = []
+        class Store:
+            def investigate(self, rows):
+                requested.extend(row["id"] for row in rows)
+                return {"games": {"igdb:" + str(row["id"]): taiwan_result(
+                    row, date="2025-03-01", release_time_utc="2025-02-28T16:00:00Z") for row in rows}}
+        master, public, _ = collect(api, start=date.fromisoformat(checked_at[:10]), checked_at=checked_at,
+                                    previous=previous, playstation_client=Store())
+        return master, public, requested
+    master, public, requested = run("2026-12-07T03:00:00Z")
+    assert requested == [1, 2]
+    assert [row["earlier_releases"][0]["date"] for row in public["games"]] == ["2025-03-01", "2025-03-01"]
+    # A week on: game 1's prices are read until 1/19, game 2's ended on 11/9.
+    assert run("2026-12-14T03:00:00Z", master)[2] == [1]
+
+
 def test_store_checks_follow_the_cadence_and_resume_from_the_master():
     games = [ps5_game(1, 100), ps5_game(2)]
     api = Client([{"count": 2}, [{"id": 4, "game": 1, "platform": 167}, {"id": 5, "game": 2, "platform": 167}], {"count": 2}, games])

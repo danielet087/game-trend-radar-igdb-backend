@@ -4,6 +4,8 @@ Title IDs come only from Nintendo's own Taiwan and Hong Kong listings
 (nintendo_official). Prices come from the eShop's price service
 (https://api.ec.nintendo.com/v1/price, country HK, at most 50 IDs a request),
 in Hong Kong dollars: the regular price, and a sale price with its end time.
+A product on sale, for preorder, or not yet on sale with its price listed has
+a price (the owner, 2026-12-06: 「未發售但已標價 "HK$148" 就好」).
 No redirects or retries; a rate limit stops the run's requests.
 """
 from __future__ import annotations
@@ -22,7 +24,7 @@ TIMEOUT_SECONDS = 10
 MAX_BYTES = 1_000_000
 _NSUID = re.compile(r"7001\d{10}")
 _AMOUNT = re.compile(r"(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?")
-SELLING = {"onsale", "preorder"}
+PRICED = {"onsale", "preorder", "unreleased"}
 
 
 def title_url(nsuid):
@@ -51,12 +53,12 @@ def _stamp(value):
 
 
 def parse_price(row, now):
-    """One price row: {status, regular_cents, final_cents, discount_ends_at} or None (not for sale).
+    """One price row: {status, regular_cents, final_cents, discount_ends_at} or None (no price listed).
 
     A sale price counts only between its start and end; without both it is
     not shown.
     """
-    if not isinstance(row, dict) or row.get("sales_status") not in SELLING:
+    if not isinstance(row, dict) or row.get("sales_status") not in PRICED:
         return None
     regular = _cents(row.get("regular_price"))
     if regular is None:

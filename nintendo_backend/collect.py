@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from zoneinfo import ZoneInfo
 
-from .catalog import build_documents, validate_retained_candidate
+from .catalog import build_documents, pc_days, validate_retained_candidate
 from .chinese_names import SteamNameClient, enrich_documents, load_registry
 from .igdb import CollectionError, IGDBClient, paginated_releases
 from . import popularity
@@ -232,6 +232,10 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     # Taiwan store checks; this run's answers go into the documents built again below.
     today = datetime.fromisoformat(checked_at.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Taipei")).date()
     raw_by_key = {"igdb:" + str(row["id"]): row for row in raw_games}
+    # The last day each game's prices are read: all its versions together.
+    price_until = {public["id"]: official_store.price_until(
+        [date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])],
+        pc_days(raw_by_key.get(public["id"]))) for public in catalog["games"]}
     states, checked, due_games, switch, nintendo, language_read = {}, {}, [], None, None, None
     if playstation_client is not None:
         # The Taiwan PlayStation Store, for the published PS5 games that are due.
@@ -240,9 +244,11 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             if not any(p["code"] == "PS5" for p in public["platforms"]):
                 continue
             row, raw = master["games"][public["id"]], raw_by_key.get(public["id"])
-            release = next((date.fromisoformat(r["date"]) for r in public["releases"] if r["platform"] == "PS5"), None)
+            # The PS5 day, also one before the calendar (Coral Island: 2023-11-14).
+            release = next((date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])
+                            if r["platform"] == "PS5"), None)
             state = row.get(official_store.FIELD)
-            if raw is not None and official_store.is_due(state, raw, release, today):
+            if raw is not None and official_store.is_due(state, raw, release, today, price_until[public["id"]]):
                 # Upcoming games first, the soonest first; then final checks of
                 # released games, the most recent first; never-answered games
                 # before others of the same day. A PS5 version IGDB gives no day
@@ -374,10 +380,13 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 current = official_store.merge_nintendo(current, raw, code, read, matched.get(key, {}).get(code),
                                                         checked_at) or current
             merged_states[key] = current
-        # The Hong Kong eShop's prices for every matched product, a few requests in all.
+        # The Hong Kong eShop's prices for the matched products of the games whose
+        # prices are read now (price_until), a few requests in all.
         price_read = None
         if nintendo_price_client is not None:
-            nsuids = {product["nsuid"] for state in merged_states.values() for _, product in official_store.nintendo_products(state)}
+            nsuids = {product["nsuid"] for key, state in merged_states.items()
+                      if price_until[key] is not None and today <= price_until[key]
+                      for _, product in official_store.nintendo_products(state)}
             price_read = nintendo_price_client.fetch(sorted(nsuids)) if nsuids else {"status": "ok", "prices": {}}
             price_read["request_count"] = nintendo_price_client.request_count
             for key, state in merged_states.items():
