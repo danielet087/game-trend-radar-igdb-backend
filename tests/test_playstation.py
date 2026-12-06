@@ -324,7 +324,6 @@ def test_a_concept_whose_page_shows_only_another_version_is_not_the_ps5_one(rele
 @pytest.mark.parametrize("notices", [
     None,  # no notices at all (13Z, Danganronpa 2x2, Terranigma list none)
     {"PS4": [], "PS5": [], "Common": [{"type": "NO_OF_PLAYERS", "value": "2"}]},
-    {"PS4": [{"targetPlatforms": ["PS4"]}], "PS5": [{"targetPlatforms": ["PS5"]}]},  # Whirlight: PS4 and PS5
     {"PS5": [{"targetPlatforms": ["PS5", "PS4"]}]},
 ])
 def test_a_concept_igdb_links_is_the_ps5_version_unless_the_page_says_otherwise(notices):
@@ -347,8 +346,9 @@ def test_a_concept_igdb_links_is_the_ps5_version_unless_the_page_says_otherwise(
     ("2026-10-13T18:00:00", "DAY_MONTH_YEAR", "13/10/2026 06:00 PM UTC"),
     ("2026-10-13", "DAY_MONTH_YEAR", "13/10/2026 06:00 PM UTC"),
     ("2026-10-13T18:00:00Z", "DAY_MONTH_YEAR", "13/10/2026 05:00 PM UTC"),
+    ("2026-10-13T18:00:00Z", "DAY_MONTH_YEAR", "2026/10/13 05:00 PM UTC"),
     ("2026-10-13T18:00:00Z", "SEASON", None),
-    (None, "DAY_MONTH_YEAR", None),
+    (None, "DAY_MONTH_YEAR", "13/10/2026 06:00 PM UTC"),
 ])
 def test_concept_release_requires_an_aware_cache_instant_that_a_shown_utc_time_agrees_with(value, type_, display):
     doc = concept_document()
@@ -356,14 +356,34 @@ def test_concept_release_requires_an_aware_cache_instant_that_a_shown_utc_time_a
     assert ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL) is None
 
 
-@pytest.mark.parametrize("display", [None, "13/10/2026", "2026/10/14"])
-def test_a_concept_day_needs_no_shown_utc_time(display):
-    # 2026-12-06: the page shows the day in the reader's time zone (埋谷季: 2027/3/10 in Taiwan,
-    # 2027/3/9 in UTC), often with no time; the store's own instant is the day in Taiwan time.
+@pytest.mark.parametrize("display", ["13/10/2026 06:00 PM UTC", "2026/10/13 06:00 PM UTC"])
+def test_a_concept_day_reads_the_shown_utc_time_either_way_round(display):
+    # 2026-12-06 (補充3): the English page shows day/month/year, the Chinese one year/month/day
+    # (埋谷季: 「2027/3/9 05:00 PM UTC」); the instant is the day in Taiwan time.
     doc = concept_document()
     result = ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL)
     assert (result["date"], result["release_time_utc"], result["evidence_type"]) == (
         "2026-10-14", "2026-10-13T18:00:00Z", "official_concept_release_time")
+
+
+@pytest.mark.parametrize("display", [None, "13/10/2026", "2026/10/14"])
+def test_a_concept_day_needs_the_shown_utc_time(display):
+    assert ps.parse_store_metadata(concept_html(concept_document(), release=display), CONCEPT_URL) is None
+
+
+def test_a_cross_generation_concept_gives_no_day_but_can_say_none():
+    # 2026-12-06 (補充3): a page that lists a PS4 version too may show that version's day.
+    doc = concept_document()
+    doc["cache"]["Concept:" + CONCEPT]["compatibilityNoticesByPlatform"] = {
+        "PS4": [{"targetPlatforms": ["PS4"]}], "PS5": [{"targetPlatforms": ["PS5"]}]}
+    assert ps.parse_store_metadata(concept_html(doc), CONCEPT_URL) is None
+    both = concept_html(concept_document()) + \
+        '<h3 data-qa="mfe-compatibility-notices#notices#notice1#compatTextHeader">PS4 Version</h3>'
+    assert ps.parse_store_metadata(both, CONCEPT_URL) is None
+    # Whirlight: PS4 and PS5, coming soon — no day either way.
+    doc["cache"]["Concept:" + CONCEPT]["releaseDate"] = {"type": "COMING_SOON", "value": None}
+    result = ps.parse_store_metadata(concept_html(doc, release=None), CONCEPT_URL)
+    assert result["release_status"] == "undated"
 
 
 @pytest.mark.parametrize("type_,value,display", [

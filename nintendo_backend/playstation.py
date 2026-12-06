@@ -8,9 +8,12 @@ official_store, which keeps it current. Hong Kong evidence stays review material
 Since 2026-12-06 the Taiwan store page is the PS5 version's date (the owner:
 「目前PS有商店頁 則以PS商店頁為主 PS商店頁 沒寫日期 那就是日期未定」): a full day the
 store lists is the release instant, also a concept's own when its product has
-none; a store that says coming soon, or only a year or a month, makes the
-version undated (release_status "undated"). A concept counts as the game's PS5
-version unless the page shows it is another platform's.
+none, while the time the page shows in UTC agrees (day/month/year on the
+English page, year/month/day on the Chinese one); a store that says coming
+soon, or only a year or a month, makes the version undated (release_status
+"undated"). A concept counts as the game's PS5 version unless the page shows it
+is another platform's; one that also lists a PS4 version gives no day (it may
+be the PS4 version's), though it can still say the game has none.
 
 Since 2026-12-05 (the owner: 進擊的巨人３'s store page has a DEMO and a Digital
 Deluxe Edition that plays 72 hours early), a confirmed Taiwan product also
@@ -331,9 +334,14 @@ def _concept(documents, identity):
     return concept if isinstance(concept.get("name"), str) else None
 
 
-def _ps5_concept(concept, parser):
+_PS4_HEADERS = {"PS4版本", "PS4 Version", "PS4 version"}
+
+
+def _ps5_concept(concept, parser, *, dated):
     """Whether the concept can be the game's PS5 version: nothing on the page says
-    it is another platform's. IGDB links it as the game's store page."""
+    it is another platform's. IGDB links it as the game's store page. For a day
+    (dated), the page must not list a PS4 version too (2026-12-06: a cross-generation
+    page's day may be the PS4 version's)."""
     platforms = concept.get("platforms")
     if isinstance(platforms, list) and platforms and "PS5" not in platforms:
         return False
@@ -348,7 +356,22 @@ def _ps5_concept(concept, parser):
         if (not isinstance(native, list)
                 or not all(isinstance(row, dict) and "PS5" in (row.get("targetPlatforms") or ["PS5"]) for row in native)):
             return False
+        if dated and notices.get("PS4"):
+            return False
+    if dated and set(parser.native_headers) & _PS4_HEADERS:
+        return False
     return not parser.native_headers or bool(set(parser.native_headers) & _PS5_HEADERS)
+
+
+def _shown_utc(text):
+    """A release time the page shows in UTC, day/month/year or year/month/day, or None."""
+    value = re.sub(r"\s+", " ", text) if isinstance(text, str) else ""
+    for shape in ("%d/%m/%Y %I:%M %p UTC", "%Y/%m/%d %I:%M %p UTC"):
+        try:
+            return datetime.strptime(value, shape).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
 
 
 def _store_release(concept, parser):
@@ -369,15 +392,11 @@ def _store_release(concept, parser):
         utc = stamp.astimezone(timezone.utc)
     except (ValueError, TypeError, OverflowError):
         return None
-    # A time the page shows in UTC must be the same instant (the page needs not show one:
-    # it shows the day in the reader's time zone).
-    for text in parser.release_times:
-        try:
-            shown = datetime.strptime(re.sub(r"\s+", " ", text), "%d/%m/%Y %I:%M %p UTC").replace(tzinfo=timezone.utc)
-        except (ValueError, TypeError):
-            continue
-        if shown != utc:
-            return None
+    # The page shows the same instant in UTC: 「9/3/2027 05:00 PM UTC」 on the English
+    # page, 「2027/3/9 05:00 PM UTC」 on the Chinese one.
+    shown = [_shown_utc(text) for text in parser.release_times]
+    if not any(shown) or any(value and value != utc for value in shown):
+        return None
     return {"release_time_utc": utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
             "date": utc.astimezone(ZoneInfo("Asia/Taipei")).date().isoformat()}
 
@@ -394,13 +413,13 @@ def _concept_release(parser, documents, match, region, *, announced=True):
     if not identity:
         return None
     concept = _concept(documents, identity)
-    if concept is None or not _ps5_concept(concept, parser):
+    if concept is None:
         return None
     if announced and (concept.get("isAnnounce") is not True or concept.get("defaultProduct") is not None
                       or concept.get("products") != []):
         return None
     release = _store_release(concept, parser)
-    if release is None:
+    if release is None or not _ps5_concept(concept, parser, dated="date" in release):
         return None
     result = {"product_id": None, "concept_id": identity, "official_title": concept["name"],
               "region": region, "source_url": "https://store.playstation.com/" +
