@@ -17,7 +17,8 @@ from . import popularity
 from .languages import load_combined_registry as load_language_registry
 from .taiwan_releases import load_combined_registry as load_release_registry
 from .playstation import PlayStationStoreClient
-from . import nintendo_codes, nintendo_japan, nintendo_official, official_store
+from . import exchange_rates, nintendo_codes, nintendo_japan, nintendo_official, official_store
+from .exchange_rates import ExchangeRateClient
 from .nintendo_codes import NintendoCodeClient
 from .nintendo_eshop import NintendoPriceClient
 from .nintendo_japan import NintendoJapanClient
@@ -178,14 +179,15 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             playstation_client=None, official_description_client=None, nintendo_taiwan_client=None,
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
             nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
-            nintendo_japan_price_client=None):
+            nintendo_japan_price_client=None, exchange_rate_client=None):
     """nintendo_page_client: an OfficialDescriptionClient for the matched products'
     Hong Kong eShop pages (their languages); sharing its page cache with
     official_description_client lets the descriptions reuse those pages.
     nintendo_japan_client: Nintendo Japan's software search (nintendo_japan).
     nintendo_search_client: Nintendo Taiwan's site search (nintendo_taiwan_search).
     nintendo_code_client: the US eShop pages IGDB links, for software codes (nintendo_codes).
-    nintendo_japan_price_client: the Japan eShop's prices, in yen (nintendo_eshop, country JP)."""
+    nintendo_japan_price_client: the Japan eShop's prices, in yen (nintendo_eshop, country JP).
+    exchange_rate_client: the day's Hong Kong dollar and yen rates to Taiwan dollars (exchange_rates)."""
     client.verify_platforms()
     end = start + timedelta(days=365)
     # The year branch also retains month/quarter/year dates overlapping the window.
@@ -458,6 +460,15 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         status["nintendo_japan_prices"] = {
             "status": japan_price["status"], "request_count": nintendo_japan_price_client.request_count,
             "requested": len(nsuids), "priced": sum(1 for value in japan_price["prices"].values() if value)}
+    # The day's exchange rates for the prices in Hong Kong dollars or yen (exchange_rates):
+    # read now, or the last ones kept.
+    fetched_rates = exchange_rate_client.fetch() if exchange_rate_client is not None else None
+    rates = exchange_rates.merge((previous or {}).get(exchange_rates.FIELD), fetched_rates, checked_at)
+    master[exchange_rates.FIELD] = rates
+    catalog[exchange_rates.FIELD] = exchange_rates.public(rates)
+    if fetched_rates is not None:
+        status["exchange_rates"] = {"status": fetched_rates["status"], "request_count": exchange_rate_client.request_count,
+                                    "dates": {currency: row["date"] for currency, row in sorted(rates.items())}}
     if playstation_client is not None:
         tracked = [row[official_store.FIELD] for row in master["games"].values() if row.get(official_store.FIELD)]
         status["playstation_investigation"] = official_store.summary(tracked, {**(store_report if isinstance(store_report, dict) else {}), "games": checked},
@@ -539,7 +550,8 @@ def main(argv=None):
                                              nintendo_japan_client=japan_client,
                                              nintendo_search_client=NintendoTaiwanSearchClient(),
                                              nintendo_code_client=code_client,
-                                             nintendo_japan_price_client=NintendoPriceClient(country="JP"))
+                                             nintendo_japan_price_client=NintendoPriceClient(country="JP"),
+                                             exchange_rate_client=ExchangeRateClient())
         finally:
             official_descriptions.close()
             product_pages.close()

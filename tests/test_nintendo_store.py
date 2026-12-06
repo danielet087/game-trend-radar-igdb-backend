@@ -196,7 +196,7 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None, search=None, codes=None, japan_prices=None):
+              games=None, search=None, codes=None, japan_prices=None, rates=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -206,7 +206,7 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    official_description_client=descriptions,
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
                    nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes,
-                   nintendo_japan_price_client=japan_prices), pages
+                   nintendo_japan_price_client=japan_prices, exchange_rate_client=rates), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -559,3 +559,32 @@ def test_a_version_only_the_japan_eshop_sells_gets_its_yen_price_and_the_publish
     (_, public, status), _ = collected(japan=japan, japan_prices=yen)
     meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
     assert meta["platform_prices"]["NS2"]["currency"] == "HKD" and yen.calls == []
+
+
+class Rates:
+    def __init__(self, rates):
+        self.rates, self.request_count = rates, 0
+
+    def fetch(self):
+        self.request_count += 4
+        return {"status": "ok" if len(self.rates) == 2 else "partial", "rates": self.rates}
+
+
+def test_the_days_exchange_rates_are_published_and_kept_when_a_run_cannot_read_them():
+    # 2026-12-06, the owner: 「幫我定期抓匯率 港幣換台幣 日圓換台幣」.
+    from nintendo_backend import exchange_rates as X
+    hkd = {"twd": 4.2209, "date": "2026-11-19", "source_url": X.SOURCES[0].format("hkd")}
+    jpy = {"twd": 0.2057, "date": "2026-11-19", "source_url": X.SOURCES[0].format("jpy")}
+    (master, public, status), _ = collected(rates=Rates({"HKD": hkd, "JPY": jpy}))
+    assert public["exchange_rates"] == {
+        "HKD": {**hkd, "source": "fawazahmed0/currency-api", "checked_at": CHECKED},
+        "JPY": {**jpy, "source": "fawazahmed0/currency-api", "checked_at": CHECKED}}
+    assert master["exchange_rates"]["HKD"]["checked_at"] == CHECKED
+    assert status["exchange_rates"] == {"status": "ok", "request_count": 4, "dates": {"HKD": "2026-11-19", "JPY": "2026-11-19"}}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # The next run reads only the yen rate: the Hong Kong one stays as it was.
+    later = "2026-11-21T00:30:00Z"
+    (master, public, status), _ = collected(previous=master, checked_at=later, start=date(2026, 11, 21),
+                                            rates=Rates({"JPY": {**jpy, "date": "2026-11-20"}}))
+    assert public["exchange_rates"]["HKD"]["checked_at"] == CHECKED
+    assert public["exchange_rates"]["JPY"]["date"] == "2026-11-20" and status["exchange_rates"]["status"] == "partial"
