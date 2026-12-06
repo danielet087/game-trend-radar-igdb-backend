@@ -89,6 +89,11 @@ STORE_DATES_SINCE = datetime(2026, 12, 6, 7, 30, tzinfo=timezone.utc)
 # 「豪華版價錢也附上」): an upcoming version whose edition has none is checked
 # once more at once, not at its next turn (進擊的巨人３'s opens 12/07 00:00).
 EDITION_PRICES_SINCE = datetime(2026, 12, 6, 9, 30, tzinfo=timezone.utc)
+# From this time every PS5 premium edition's own page is read, whatever its
+# features say (the owner, 2026-12-06 19:37: 古墓奇兵：亞特蘭提斯遺跡's 豪華版 plays
+# 48 hours early and says so only on its own page): an upcoming version the
+# store confirmed is checked once more at once, not at its next turn.
+PREMIUM_EDITIONS_SINCE = datetime(2026, 12, 6, 12, 15, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -673,6 +678,10 @@ def is_due(state, game, release_day, today, until=None):
             and (release_day is None or release_day >= today) and isinstance(entry.get("evidence"), dict)
             and isinstance(entry["evidence"].get("early_access"), dict) and "price" not in entry["evidence"]["early_access"]):
         return True  # Once more, for the early edition's own price (EDITION_PRICES_SINCE).
+    if (today >= PREMIUM_EDITIONS_SINCE.date() and _stamp(entry["checked_at"]) < PREMIUM_EDITIONS_SINCE
+            and (release_day is None or release_day >= today) and isinstance(entry.get("evidence"), dict)
+            and entry["evidence"].get("product_id")):
+        return True  # Once more, reading every premium edition's own page (PREMIUM_EDITIONS_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:

@@ -361,7 +361,12 @@ def test_checks_from_before_the_demo_and_aliases_are_repeated_once_for_upcoming_
     assert not S.is_due(state(checked="2026-11-29T03:00:00Z"), game(), date(2027, 3, 2), date(2026, 11, 30))
 
 
-def test_an_upcoming_version_whose_early_edition_has_no_price_is_checked_once_more():
+# A later one-time check switched off, to see an earlier one alone.
+LATER = datetime(2099, 1, 1, tzinfo=timezone.utc)
+
+
+def test_an_upcoming_version_whose_early_edition_has_no_price_is_checked_once_more(monkeypatch):
+    monkeypatch.setattr(S, "PREMIUM_EDITIONS_SINCE", LATER)  # Only this rule's own check.
     before, after, today = "2026-12-06T08:00:00Z", "2026-12-06T09:40:00Z", date(2026, 12, 6)
     unpriced = evidence(players=PLAYERS, early_access=early())
     for release in (date(2026, 12, 10), None):
@@ -371,6 +376,17 @@ def test_an_upcoming_version_whose_early_edition_has_no_price_is_checked_once_mo
     for read, release in ((evidence(players=PLAYERS, early_access=early(price=DELUXE_PRICE)), date(2026, 12, 10)),
                           (evidence(players=PLAYERS), date(2026, 12, 10)), (unpriced, date(2026, 12, 1))):
         assert not S.is_due(state(checked=before, evidence=read), game(), release, today)
+
+
+def test_an_upcoming_confirmed_version_is_checked_once_more_for_every_premium_edition():
+    before, after, today = "2026-12-06T12:00:00Z", "2026-12-06T12:20:00Z", date(2026, 12, 6)
+    read = evidence(players=PLAYERS, early_access=early(price=DELUXE_PRICE))
+    for release in (date(2027, 2, 13), None):
+        assert S.is_due(state(checked=before, evidence=read), game(), release, today)
+        assert not S.is_due(state(checked=after, evidence=read), game(), release, today)
+    # One already out keeps its turns; one the store never confirmed has no edition page to read.
+    assert not S.is_due(state(checked=before, evidence=read), game(), date(2026, 12, 1), today)
+    assert not S.is_due(state(checked=before, evidence=None), game(), date(2027, 2, 13), today)
 
 
 def test_a_version_out_before_the_calendar_is_an_earlier_release_never_on_the_calendar():
@@ -552,7 +568,8 @@ def test_a_game_with_only_an_undated_ps5_version_and_a_steam_version_is_publishe
     assert [item["platform"] for item in catalog["games"][0]["releases"]] == ["PS5"] and catalog["undated_games"] == []
 
 
-def test_games_not_out_yet_are_read_once_more_for_the_store_pages_own_day():
+def test_games_not_out_yet_are_read_once_more_for_the_store_pages_own_day(monkeypatch):
+    monkeypatch.setattr(S, "PREMIUM_EDITIONS_SINCE", LATER)  # Only this rule's own check.
     before, after, today = "2026-12-06T03:00:00Z", "2026-12-06T08:00:00Z", date(2026, 12, 6)
     for release, read in ((date(2027, 3, 9), evidence(players=PLAYERS)), (None, None), (date(2026, 12, 6), None)):
         assert S.is_due(state(checked=before, evidence=read), game(), release, today)
