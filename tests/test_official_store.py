@@ -386,3 +386,17 @@ def test_a_confirmed_version_read_before_player_counts_is_checked_once_more():
     for release in (date(2023, 11, 14), date(2026, 12, 20), None):
         assert S.is_due(state(checked=before), game(), release, today)
         assert not S.is_due(state(checked=after), game(), release, today)
+
+
+def test_a_version_whose_languages_named_no_chinese_is_checked_once_more_for_its_names():
+    # 2026-12-06, the owner: 「直接修」 — names now count without Chinese, and with the game's other editions.
+    before, after, today = "2026-12-05T15:40:00Z", "2026-12-06T02:30:00Z", date(2026, 12, 6)
+    english = evidence(supported_languages=["en"], complete=False, players=PLAYERS)
+    unread = evidence(supported_languages=[], complete=False, evidence_type=None, players=PLAYERS)
+    for read in (english, unread):
+        assert S.is_due(state(checked=before, evidence=read), game(), date(2026, 10, 1), today)
+        assert not S.is_due(state(checked=after, evidence=read), game(), date(2026, 10, 1), today)
+    # Chinese already named, or a complete list: their own turns.
+    for read in (evidence(supported_languages=["zh"], complete=False, evidence_type="official_chinese_unspecified",
+                          players=PLAYERS), evidence(supported_languages=["en", "ja"], players=PLAYERS)):
+        assert not S.is_due(state(checked=before, evidence=read), game(), date(2026, 10, 1), today)
