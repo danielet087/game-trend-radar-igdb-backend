@@ -453,3 +453,57 @@ def test_japans_player_counts_say_whether_a_switch_version_plays_together():
                            (state(NS2=entry(day="2027-03-01", confirmed="2026-11-01T00:30:00Z", players=together)), ("NS2",)),
                            (None, ("NS2",))):
         assert J.play_modes(japan, CHECKED, tracked) == {}
+
+
+def yen(final=297000, regular=297000, ends=None, status="unreleased"):
+    return {"currency": "JPY", "status": status, "regular_cents": regular, "final_cents": final, "discount_ends_at": ends}
+
+
+def test_a_japan_eshop_price_is_kept_with_its_product_and_published_in_yen():
+    # 2026-12-06, the owner: 「用日圓」 (Coral Island's Switch 2 version, sold in neither Taiwan nor Hong Kong).
+    url = "https://store-jp.nintendo.com/item/software/D" + NSUID
+    assert J.shop_nsuid(url) == NSUID and J.shop_nsuid("https://ec.nintendo.com/HK/zh/titles/" + NSUID) is None
+    fetched = {"status": "ok", "prices": {NSUID: {"status": "unreleased", "regular_cents": 297000, "final_cents": 297000,
+                                                 "discount_ends_at": None}}}
+    japan = J.merge_price(state(NS2=entry(day="2026-12-08")), "NS2", fetched, CHECKED)
+    assert japan["NS2"]["price"] == yen() and japan["NS2"]["price_nsuid"] == NSUID
+    kept = J.validated_state(game(), japan, CHECKED)
+    assert kept["NS2"]["price"] == yen() and kept["NS2"]["price_checked_at"] == CHECKED
+    assert J.price(kept, "NS2", CHECKED) == {"currency": "JPY", "free": False, "final_cents": 297000, "status": "unreleased",
+                                             "source": "任天堂 eShop 日本", "source_url": url, "checked_at": CHECKED}
+    # A reply that leaves the product out keeps the price; not for sale is no price.
+    assert J.merge_price(japan, "NS2", {"status": "ok", "prices": {}}, CHECKED) == japan
+    gone = J.merge_price(japan, "NS2", {"status": "ok", "prices": {NSUID: None}}, CHECKED)
+    assert gone["NS2"]["price"] is None and J.price(J.validated_state(game(), gone, CHECKED), "NS2", CHECKED) is None
+    # A new lookup of the same product keeps its price; another product's price does not carry over.
+    again = J.merge(japan, game(), {"status": "ok", "found": {"NS2": entry(day="2026-12-08")["product"]}},
+                    "2026-12-06T00:30:00Z", tracked=("NS2",))
+    assert again["NS2"]["price"] == yen()
+    other = J.merge(japan, game(), {"status": "ok", "found": {"NS2": entry(day="2026-12-08", nsuid=NSUID_2)["product"]}},
+                    "2026-12-06T00:30:00Z", tracked=("NS2",))
+    assert "price" not in other["NS2"]
+    # A price that does not hold up, or for another product, is dropped.
+    for bad in ({**japan["NS2"], "price": {**yen(), "currency": "HKD"}}, {**japan["NS2"], "price_nsuid": NSUID_2},
+                {**japan["NS2"], "price_checked_at": "2026-12-06T00:30:00Z"}):
+        assert "price" not in J.validated_state(game(), state(NS2=bad), CHECKED)["NS2"]
+    # Over a week old: not shown.
+    assert J.price(kept, "NS2", "2026-12-13T00:30:01Z") is None
+
+
+def test_a_version_whose_shop_is_the_japan_eshop_shows_its_yen_price():
+    raw = game(release_dates=[{"id": 2, "platform": {"id": 508}, "category": 0, "y": 2026, "m": 12, "d": 8, "region": 8}],
+               platforms=[{"id": 508}])
+    fetched = {"status": "ok", "prices": {NSUID: {"status": "onsale", "regular_cents": 297000, "final_cents": 207900,
+                                                 "discount_ends_at": "2026-12-20T14:59:59Z"}}}
+    japan = J.merge_price(state(NS2=entry(day="2026-12-08")), "NS2", fetched, CHECKED)
+    row = normalize_game(raw, TODAY, date(2027, 12, 5), CHECKED, japan_state=japan)
+    url = "https://store-jp.nintendo.com/item/software/D" + NSUID
+    assert row["platform_urls"] == {"NS2": url}
+    assert row["platform_prices"] == {"NS2": {"currency": "JPY", "free": False, "final_cents": 207900, "status": "onsale",
+                                              "source": "任天堂 eShop 日本", "source_url": url, "checked_at": CHECKED,
+                                              "original_cents": 297000, "discount_pct": 30,
+                                              "discount_ends_at": "2026-12-20T14:59:59Z"}}
+    # A page IGDB links in Taiwan or Hong Kong is the shop instead: no Japan link, no yen.
+    local = normalize_game({**raw, "websites": [{"url": "https://www.nintendo.com/tw/software/abc"}]}, TODAY,
+                           date(2027, 12, 5), CHECKED, japan_state=japan)
+    assert "NS2" not in local["platform_prices"]

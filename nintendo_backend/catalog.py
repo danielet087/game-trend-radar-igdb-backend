@@ -326,6 +326,12 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
             calendar_releases = [row for row in calendar_releases if row["platform"] != code]
             if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(taiwan["date"]) < end:
                 calendar_releases.append(taiwan)
+    # The Taiwan PlayStation Store lists the PS5 version without a day (2026-12-06,
+    # the owner: 「PS商店頁 沒寫日期 那就是日期未定」): no day, not IGDB's.
+    undated = official_store.undated_release(store_evidence, confirmed_at) if "PS5" in tracked_codes else None
+    if undated:
+        chosen.pop("PS5", None)
+        calendar_releases = [row for row in calendar_releases if row["platform"] != "PS5"]
     calendar_releases.sort(key=lambda row: ("NS", "NS2", "PS5").index(row["platform"]))
     # A version out before the calendar's first day: the game page says when it
     # came out, not 「日期未收錄」 (the owner, 2026-12-05, Coral Island's PS5 version,
@@ -382,10 +388,14 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     # (the owner, 2026-12-05: 「任天堂 eShop（日本）」, Coral Island's NS2 version),
     # unless IGDB links a Taiwan or Hong Kong Nintendo page.
     local_page = any(_taiwan_or_hong_kong_nintendo(url) for url in nintendo_urls)
+    prices = official_store.platform_prices(store, checked_at)
     for code in ("NS", "NS2"):
         product, _ = nintendo_japan.current(japan, code, checked_at)
         if code in tracked_codes and code not in platform_urls and not local_page and product and product.get("nsuid"):
             platform_urls[code] = nintendo_japan.STORE_URL.format(product["nsuid"])
+            # Its price there, in yen (the owner, 2026-12-06: 「用日圓」).
+            if code not in prices and (row := nintendo_japan.price(japan, code, checked_at)):
+                prices[code] = row
     naming = names(game, registry=name_registry, previous=previous)
     naming = nintendo_official.official_name(game, products, naming) or naming
     result = {"id": "igdb:" + str(game["id"]), "igdb_id": game["id"],
@@ -398,11 +408,12 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               "platform_data_complete": platform_complete,
               "exclusivity": {"status": exclusive_status, "platform": exclusive_platform, "source": "IGDB", "url": url},
               "releases": calendar_releases, "earlier_releases": earlier_releases,
+              "undated_releases": [undated] if undated else [],
               "release_records": releases, "cover_image": cover_url, "url": url,
               "websites": websites, "nintendo_url": nintendo_urls[0] if nintendo_urls else None,
               "playstation_url": playstation_urls[0] if playstation_urls else None,
               "platform_urls": dict(sorted(platform_urls.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
-              "platform_prices": official_store.platform_prices(store, checked_at),
+              "platform_prices": dict(sorted(prices.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
               "platform_demos": official_store.platform_demos(store, checked_at),
               "platform_play_modes": dict(sorted({**official_store.platform_play_modes(store, checked_at),
                                                   **nintendo_japan.play_modes(japan, checked_at, tracked_codes)}.items(),
@@ -483,6 +494,9 @@ def validate_retained_candidate(row, id_, checked_at):
     # Rows kept from before 2026-12-05 have no earlier releases or play modes yet.
     if "earlier_releases" in row and (not isinstance(row["earlier_releases"], list)
                                       or any(not isinstance(item, dict) for item in row["earlier_releases"])):
+        invalid()
+    if "undated_releases" in row and (not isinstance(row["undated_releases"], list)
+                                      or any(not isinstance(item, dict) for item in row["undated_releases"])):
         invalid()
     if "platform_play_modes" in row and not isinstance(row["platform_play_modes"], dict):
         invalid()

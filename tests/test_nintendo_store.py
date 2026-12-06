@@ -196,7 +196,7 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None, search=None, codes=None):
+              games=None, search=None, codes=None, japan_prices=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -205,7 +205,8 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    nintendo_price_client=prices or Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}),
                    official_description_client=descriptions,
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
-                   nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes), pages
+                   nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes,
+                   nintendo_japan_price_client=japan_prices), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -539,3 +540,22 @@ def test_without_a_taiwan_or_hong_kong_shop_the_japan_eshop_page_is_the_shop():
     meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
     assert meta["platform_urls"]["NS2"] == JAPAN_URL
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+
+
+def test_a_version_only_the_japan_eshop_sells_gets_its_yen_price_and_the_publisher_rebuilds_it():
+    # 2026-12-06, the owner: 「用日圓」 (Coral Island's Switch 2 version).
+    japan = Japan({"Metaphor: ReFantazio": [japan_item("Metaphor: ReFantazio", "2026-11-19")]})
+    yen = Prices({"70010000999999": price(297000, 297000, status="unreleased")})
+    (master, public, status), _ = collected(japan=japan, schedules=Schedules("unavailable", "unavailable"), japan_prices=yen)
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    assert yen.calls == [["70010000999999"]]
+    assert meta["platform_prices"]["NS2"] == {"currency": "JPY", "free": False, "final_cents": 297000, "status": "unreleased",
+                                              "source": "任天堂 eShop 日本", "source_url": JAPAN_URL,
+                                              "checked_at": meta["checked_at"]}
+    assert status["nintendo_japan_prices"] == {"status": "ok", "request_count": 1, "requested": 1, "priced": 1}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # A version Hong Kong sells has its HK$ price; the Japan eShop is not read for it.
+    yen = Prices({"70010000999999": price(297000, 297000, status="unreleased")})
+    (_, public, status), _ = collected(japan=japan, japan_prices=yen)
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    assert meta["platform_prices"]["NS2"]["currency"] == "HKD" and yen.calls == []

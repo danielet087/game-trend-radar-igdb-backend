@@ -115,3 +115,26 @@ def test_a_rate_limit_stops_and_errors_leave_the_titles_unread():
     many = E.NintendoPriceClient(Session(ok), clock=lambda: NOW)
     result = many.fetch(ids(E.MAX_IDS * (E.MAX_REQUESTS + 1)))
     assert result["status"] == "partial" and many.request_count == E.MAX_REQUESTS
+
+
+def test_the_japan_eshop_gives_its_prices_in_yen():
+    # 2026-12-06, the owner: 「用日圓」 (Coral Island's Switch 2 version: 2,970円, not on sale yet).
+    yen = {"title_id": 70010000128617, "sales_status": "unreleased",
+           "regular_price": {"amount": "2,970円", "currency": "JPY", "raw_value": "2970"}}
+    requested = {"70010000128617"}
+    assert E.parse_prices({"country": "JP", "prices": [yen]}, requested, NOW, "JP") == {"70010000128617": {
+        "status": "unreleased", "regular_cents": 297000, "final_cents": 297000, "discount_ends_at": None}}
+    # Each country's own currency only.
+    assert E.parse_prices({"country": "JP", "prices": [yen]}, requested, NOW) is None
+    assert E.parse_prices({"country": "JP", "prices": [{**yen, "regular_price": {"currency": "HKD", "raw_value": "2970"}}]},
+                          requested, NOW, "JP") == {"70010000128617": None}
+    assert E.parse_prices({"country": "JP", "prices": [yen]}, requested, NOW, "US") is None
+
+    def japan(url, kwargs):
+        return Response(payload={"country": "JP", "prices": [{**yen, "title_id": int(value)} for value in kwargs["params"]["ids"].split(",")]})
+    session = Session(japan)
+    result = E.NintendoPriceClient(session, clock=lambda: NOW, country="JP").fetch(["70010000128617"])
+    assert result["status"] == "ok" and result["prices"]["70010000128617"]["final_cents"] == 297000
+    assert session.calls[0][1]["params"]["country"] == "JP" and session.calls[0][1]["params"]["lang"] == "ja"
+    with pytest.raises(ValueError):
+        E.NintendoPriceClient(Session(japan), country="US")
