@@ -306,40 +306,118 @@ def test_announced_native_ps5_concept_converts_verified_instant_without_inventin
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(defaultProduct={"__ref": "Product:" + PRODUCT}),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(products=[{"__ref": "Product:" + PRODUCT}]),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS4": [{"targetPlatforms": ["PS4"]}]}),
+    lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS4": [{"targetPlatforms": ["PS4"]}], "PS5": []}),
     lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS5": [{"targetPlatforms": ["PS4"]}]}),
-    lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS5": [{"targetPlatforms": ["PS5", "PS4"]}]}),
-    lambda doc: doc["cache"]["Concept:" + CONCEPT].update(compatibilityNoticesByPlatform={"PS5": [{"targetPlatforms": ["PS5"]}], "PC": [{"targetPlatforms": ["PC"]}]}),
+    lambda doc: doc["cache"]["Concept:" + CONCEPT].update(platforms=["PS4"]),
 ])
-def test_announced_concept_requires_the_linked_announced_concept_and_single_native_ps5_version(mutation):
+def test_announced_concept_requires_the_linked_announced_concept_and_not_another_platforms_version(mutation):
     doc = concept_document()
     mutation(doc)
     assert ps.parse_store_metadata(concept_html(doc), CONCEPT_URL) is None
 
 
-@pytest.mark.parametrize("release", [None, "PS4 Version", "PS5 and PS4 Version"])
-def test_concept_native_ps5_cache_alone_does_not_replace_displayed_exact_version(release):
+@pytest.mark.parametrize("release", ["PS4 Version", "PS5 and PS4 Version"])
+def test_a_concept_whose_page_shows_only_another_version_is_not_the_ps5_one(release):
     assert ps.parse_store_metadata(concept_html(platform=release), CONCEPT_URL) is None
 
 
-def test_generic_site_ps5_wording_cannot_authenticate_concept_platform():
+@pytest.mark.parametrize("notices", [
+    None,  # no notices at all (13Z, Danganronpa 2x2, Terranigma list none)
+    {"PS4": [], "PS5": [], "Common": [{"type": "NO_OF_PLAYERS", "value": "2"}]},
+    {"PS4": [{"targetPlatforms": ["PS4"]}], "PS5": [{"targetPlatforms": ["PS5"]}]},  # Whirlight: PS4 and PS5
+    {"PS5": [{"targetPlatforms": ["PS5", "PS4"]}]},
+])
+def test_a_concept_igdb_links_is_the_ps5_version_unless_the_page_says_otherwise(notices):
+    # 2026-12-06, the owner: 「目前PS有商店頁 則以PS商店頁為主」. IGDB links the page as the
+    # game's; nothing on it says it is only another platform's.
     doc = concept_document()
-    doc["cache"]["Concept:" + CONCEPT].pop("compatibilityNoticesByPlatform")
-    body = concept_html(doc, platform=None) + "<nav>PS5 Version</nav>"
-    assert ps.parse_store_metadata(body, CONCEPT_URL) is None
+    if notices is None:
+        doc["cache"]["Concept:" + CONCEPT].pop("compatibilityNoticesByPlatform")
+    else:
+        doc["cache"]["Concept:" + CONCEPT]["compatibilityNoticesByPlatform"] = notices
+    headers = None if notices is None or not notices.get("PS5") else "PS5 Version"
+    result = ps.parse_store_metadata(concept_html(doc, platform=headers), CONCEPT_URL)
+    assert (result["date"], result["release_time_utc"]) == ("2026-10-14", "2026-10-13T18:00:00Z")
+    # Generic site wording is no proof either way.
+    body = concept_html(doc, platform=None) + "<nav>PS4 Version</nav>"
+    assert ps.parse_store_metadata(body, CONCEPT_URL)["date"] == "2026-10-14"
 
 
 @pytest.mark.parametrize("value,type_,display", [
     ("2026-10-13T18:00:00", "DAY_MONTH_YEAR", "13/10/2026 06:00 PM UTC"),
     ("2026-10-13", "DAY_MONTH_YEAR", "13/10/2026 06:00 PM UTC"),
-    ("2026-10-13T18:00:00Z", "MONTH_YEAR", "13/10/2026 06:00 PM UTC"),
-    ("2026-10-13T18:00:00Z", "DAY_MONTH_YEAR", None),
     ("2026-10-13T18:00:00Z", "DAY_MONTH_YEAR", "13/10/2026 05:00 PM UTC"),
-    ("2026-10-13T18:00:00Z", "DAY_MONTH_YEAR", "13/10/2026"),
+    ("2026-10-13T18:00:00Z", "SEASON", None),
+    (None, "DAY_MONTH_YEAR", None),
 ])
-def test_concept_release_requires_precise_aware_cache_instant_matching_rendered_utc(value, type_, display):
+def test_concept_release_requires_an_aware_cache_instant_that_a_shown_utc_time_agrees_with(value, type_, display):
     doc = concept_document()
     doc["cache"]["Concept:" + CONCEPT]["releaseDate"] = {"type": type_, "value": value}
     assert ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL) is None
+
+
+@pytest.mark.parametrize("display", [None, "13/10/2026", "2026/10/14"])
+def test_a_concept_day_needs_no_shown_utc_time(display):
+    # 2026-12-06: the page shows the day in the reader's time zone (埋谷季: 2027/3/10 in Taiwan,
+    # 2027/3/9 in UTC), often with no time; the store's own instant is the day in Taiwan time.
+    doc = concept_document()
+    result = ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL)
+    assert (result["date"], result["release_time_utc"], result["evidence_type"]) == (
+        "2026-10-14", "2026-10-13T18:00:00Z", "official_concept_release_time")
+
+
+@pytest.mark.parametrize("type_,value,display", [
+    ("COMING_SOON", None, None),            # 奇塔利亞童話 2: 「推出日期尚未決定」
+    ("YEAR", "2026-12-31T00:00:00Z", "2026"),  # 歸零巡禮: 「2026」
+    ("MONTH_YEAR", "2026-10-13T18:00:00Z", "13/10/2026 06:00 PM UTC"),
+    ("QUARTER_YEAR", "2027-03-31T00:00:00Z", None),
+])
+def test_a_concept_the_store_lists_without_a_day_is_undated(type_, value, display):
+    # 2026-12-06, the owner: 「PS商店頁 沒寫日期 那就是日期未定」.
+    doc = concept_document()
+    doc["cache"]["Concept:" + CONCEPT]["releaseDate"] = {"type": type_, "value": value}
+    result = ps.parse_store_metadata(concept_html(doc, release=display), CONCEPT_URL)
+    assert result["release_status"] == "undated" and result["store_release_type"] == type_
+    assert "date" not in result and "release_time_utc" not in result
+    assert result["concept_id"] == CONCEPT and result["product_id"] is None and result["evidence_type"] is None
+
+
+def test_a_concept_with_no_game_for_sale_yet_gives_its_own_day():
+    # Baptiste: the concept lists only its demo, sparsely; the concept's day is the game's.
+    doc = concept_document()
+    concept = doc["cache"]["Concept:" + CONCEPT]
+    concept.update(isAnnounce=False, products=[{"__ref": "Product:" + PRODUCT}],
+                   releaseDate={"type": "DAY_MONTH_YEAR", "value": "2027-03-24T15:00:00Z"})
+    doc["cache"]["Product:" + PRODUCT] = {"id": PRODUCT, "__typename": "Product", "name": "A game (English)"}
+    result = ps.parse_store_metadata(concept_html(doc, release="24/3/2027 03:00 PM UTC"), CONCEPT_URL)
+    assert (result["date"], result["concept_id"], result["product_id"]) == ("2027-03-24", CONCEPT, None)
+    # Not when the concept sells a game for another platform only.
+    doc["cache"]["Product:" + PRODUCT].update(storeDisplayClassification="FULL_GAME", platforms=["PS4"], topCategory="GAME")
+    assert ps.parse_store_metadata(concept_html(doc, release="24/3/2027 03:00 PM UTC"), CONCEPT_URL) is None
+
+
+def test_a_base_game_the_concept_page_lists_without_a_day_takes_the_concepts_day():
+    # Metro 2039: IGDB links the concept; its page lists the PS5 game without the
+    # product's own day, the concept's is 2027-02-04T16:00Z, 2/5 in Taiwan.
+    doc = concept_document()
+    doc["cache"]["Concept:" + CONCEPT].update(isAnnounce=False, products=[{"__ref": "Product:" + PRODUCT}],
+                                               releaseDate={"type": "DAY_MONTH_YEAR", "value": "2027-02-04T16:00:00Z"})
+    doc["cache"]["Product:" + PRODUCT] = metadata()
+    doc["cache"]["Product:" + PRODUCT].pop("releaseDate", None)
+    html = concept_html(doc, release="4/2/2027 04:00 PM UTC")
+    result = ps.parse_store_metadata(html, CONCEPT_URL)
+    assert (result["product_id"], result["date"], result["release_time_utc"]) == (PRODUCT, "2027-02-05", "2027-02-04T16:00:00Z")
+    # Coming soon: the game has no day.
+    doc["cache"]["Concept:" + CONCEPT]["releaseDate"] = {"type": "COMING_SOON", "value": None}
+    result = ps.parse_store_metadata(concept_html(doc, release=None), CONCEPT_URL)
+    assert result["release_status"] == "undated" and "date" not in result
+    # A concept that also lists a PS4-only product: its day may be that one's, so none.
+    doc["cache"]["Concept:" + CONCEPT]["releaseDate"] = {"type": "DAY_MONTH_YEAR", "value": "2027-02-04T16:00:00Z"}
+    other = "HP0001-CUSA12345_00-BASEGAME00000000"
+    doc["cache"]["Concept:" + CONCEPT]["products"].append({"__ref": "Product:" + other})
+    doc["cache"]["Product:" + other] = metadata(id=other, platforms=["PS4"], edition={"name": "", "type": None})
+    result = ps.parse_store_metadata(concept_html(doc, release="4/2/2027 04:00 PM UTC"), CONCEPT_URL)
+    assert result["product_id"] == PRODUCT and "date" not in result and "release_status" not in result
 
 
 def test_conflicting_concept_release_caches_are_rejected():

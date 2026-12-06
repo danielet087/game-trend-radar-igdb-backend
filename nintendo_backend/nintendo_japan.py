@@ -26,6 +26,10 @@ stops the run's requests.
 A day is used while it is current: confirmed within MAX_AGE, or confirmed on
 or after the day itself. Taiwan's official day still comes first (catalog).
 
+A version sold in neither Taiwan nor Hong Kong has Nintendo Japan's eShop as its
+shop (catalog); its price there, in yen, is kept with the product (merge_price,
+price; the owner, 2026-12-06: 「用日圓」) and read while the game's prices are.
+
 The product's languages (its `lang`) fill a version whose languages nothing
 else gives (apply_languages; the owner, 2026-12-05). Its player counts (on one
 console, by local wireless and online) say whether the version plays alone or
@@ -41,7 +45,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from . import nintendo_official, nintendo_taiwan
+from . import nintendo_eshop, nintendo_official, nintendo_taiwan, official_store
 from .languages import support_entry
 
 SEARCH_URL = "https://search.nintendo.jp/nintendo_soft/search.json"
@@ -375,7 +379,23 @@ def validated_state(game, state, checked_at, tracked=PLATFORMS):
         product, confirmed = _valid_product(entry.get("product")), _stamp(entry.get("confirmed_at"))
         if product and confirmed and confirmed <= now:
             result[platform] = {"product": product, "confirmed_at": entry["confirmed_at"]}
+            # Its Japan eShop price, read for this product (None: not for sale).
+            priced, price = _stamp(entry.get("price_checked_at")), entry.get("price")
+            valid = price is None or official_store.valid_price(price, nintendo_eshop.JAPAN_CURRENCY)
+            if (product["nsuid"] and entry.get("price_nsuid") == product["nsuid"] and priced and priced <= now
+                    and "price" in entry and valid):
+                result[platform].update(price=None if price is None else valid,
+                                        price_checked_at=entry["price_checked_at"], price_nsuid=product["nsuid"])
     return result
+
+
+def _entry(previous, product, checked_at):
+    """A version's entry for a product found now; the price read for the same product stays."""
+    entry = {"product": deepcopy(product), "confirmed_at": checked_at}
+    if (isinstance(previous, dict) and product.get("nsuid") and previous.get("price_nsuid") == product["nsuid"]
+            and "price" in previous):
+        entry.update({field: deepcopy(previous[field]) for field in ("price", "price_checked_at", "price_nsuid")})
+    return entry
 
 
 def _final(entry):
@@ -404,12 +424,12 @@ def merge(state, game, read, checked_at, tracked=PLATFORMS):
                   "checked_at": previous.get("checked_at")}
         for platform in tracked:
             if platform in read["found"]:
-                result[platform] = {"product": deepcopy(read["found"][platform]), "confirmed_at": checked_at}
+                result[platform] = _entry(previous.get(platform), read["found"][platform], checked_at)
         return result
     result = {**base, "outcome": "confirmed" if read["found"] else "unconfirmed", "checked_at": checked_at}
     for platform in tracked:
         if platform in read["found"]:
-            result[platform] = {"product": deepcopy(read["found"][platform]), "confirmed_at": checked_at}
+            result[platform] = _entry(previous.get(platform), read["found"][platform], checked_at)
         elif _final(previous.get(platform)):
             result[platform] = deepcopy(previous[platform])
     return result
@@ -422,6 +442,36 @@ def current(state, platform, checked_at):
     if not entry.get("product") or not confirmed or not now:
         return None, None
     return (entry["product"], entry["confirmed_at"]) if _final(entry) or now - confirmed <= MAX_AGE else (None, None)
+
+
+def shop_nsuid(url):
+    """The product a Japan eShop page link is for, or None."""
+    match = re.fullmatch(re.escape(STORE_URL.format("")) + r"(7001\d{10})", url) if isinstance(url, str) else None
+    return match[1] if match else None
+
+
+def merge_price(state, platform, fetched, checked_at):
+    """A version's Japan eShop price from today's read: replaced when the reply
+    covers its product (None: not for sale), kept when it did not."""
+    entry = (state or {}).get(platform)
+    nsuid = ((entry or {}).get("product") or {}).get("nsuid")
+    prices = fetched.get("prices") if isinstance(fetched, dict) else None
+    if not nsuid or not isinstance(prices, dict) or nsuid not in prices:
+        return state
+    found = prices[nsuid]
+    price = (official_store.valid_price({"currency": nintendo_eshop.JAPAN_CURRENCY, **found}, nintendo_eshop.JAPAN_CURRENCY)
+             if found else None)
+    return {**state, platform: {**entry, "price": price, "price_checked_at": checked_at, "price_nsuid": nsuid}}
+
+
+def price(state, platform, checked_at):
+    """The site's yen price row for a version's current Japan product, or None."""
+    entry = (state or {}).get(platform) or {}
+    product, _ = current(state, platform, checked_at)
+    if not product or not product.get("nsuid") or entry.get("price_nsuid") != product["nsuid"]:
+        return None
+    return official_store.public_price(entry.get("price"), entry.get("price_checked_at"), checked_at,
+                                       nintendo_eshop.JAPAN_SOURCE_NAME, STORE_URL.format(product["nsuid"]))
 
 
 def apply_languages(languages, state, checked_at):

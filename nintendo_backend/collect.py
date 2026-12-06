@@ -177,13 +177,15 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             name_registry=None, name_client=None, release_registry=None, language_registry=None,
             playstation_client=None, official_description_client=None, nintendo_taiwan_client=None,
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
-            nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None):
+            nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
+            nintendo_japan_price_client=None):
     """nintendo_page_client: an OfficialDescriptionClient for the matched products'
     Hong Kong eShop pages (their languages); sharing its page cache with
     official_description_client lets the descriptions reuse those pages.
     nintendo_japan_client: Nintendo Japan's software search (nintendo_japan).
     nintendo_search_client: Nintendo Taiwan's site search (nintendo_taiwan_search).
-    nintendo_code_client: the US eShop pages IGDB links, for software codes (nintendo_codes)."""
+    nintendo_code_client: the US eShop pages IGDB links, for software codes (nintendo_codes).
+    nintendo_japan_price_client: the Japan eShop's prices, in yen (nintendo_eshop, country JP)."""
     client.verify_platforms()
     end = start + timedelta(days=365)
     # The year branch also retains month/quarter/year dates overlapping the window.
@@ -426,6 +428,36 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         nintendo = (reads, days_by_game, matched, price_read)
     if states or japan_states or code_states:
         master, catalog, status = build(states, japan_states, code_states)
+    japan_price = None
+    if nintendo_japan_price_client is not None:
+        # The Japan eShop's prices, in yen, for the NS/NS2 versions whose shop it is
+        # (sold in neither Taiwan nor Hong Kong; the owner, 2026-12-06: 「用日圓」), while
+        # the game's prices are read: the products the documents just built link.
+        shops = {}
+        for public in catalog["games"]:
+            key = public["id"]
+            # A game IGDB did not return today is kept exactly as it was.
+            if key not in raw_by_key or price_until.get(key) is None or today > price_until[key]:
+                continue
+            for code, url in (public.get("platform_urls") or {}).items():
+                if code in nintendo_japan.PLATFORMS and (nsuid := nintendo_japan.shop_nsuid(url)):
+                    shops.setdefault(key, []).append(code)
+        nsuids = sorted({nintendo_japan.shop_nsuid(public["platform_urls"][code]) for public in catalog["games"]
+                         for code in shops.get(public["id"], [])})
+        japan_price = nintendo_japan_price_client.fetch(nsuids) if nsuids else {"status": "ok", "prices": {}}
+        changed = False
+        for key, codes in shops.items():
+            state = japan_states.get(key, master["games"][key].get(nintendo_japan.FIELD))
+            merged = state
+            for code in codes:
+                merged = nintendo_japan.merge_price(merged, code, japan_price, checked_at)
+            if merged != state:
+                japan_states[key], changed = merged, True
+        if changed:
+            master, catalog, status = build(states, japan_states, code_states)
+        status["nintendo_japan_prices"] = {
+            "status": japan_price["status"], "request_count": nintendo_japan_price_client.request_count,
+            "requested": len(nsuids), "priced": sum(1 for value in japan_price["prices"].values() if value)}
     if playstation_client is not None:
         tracked = [row[official_store.FIELD] for row in master["games"].values() if row.get(official_store.FIELD)]
         status["playstation_investigation"] = official_store.summary(tracked, {**(store_report if isinstance(store_report, dict) else {}), "games": checked},
@@ -506,7 +538,8 @@ def main(argv=None):
                                              nintendo_page_client=product_pages,
                                              nintendo_japan_client=japan_client,
                                              nintendo_search_client=NintendoTaiwanSearchClient(),
-                                             nintendo_code_client=code_client)
+                                             nintendo_code_client=code_client,
+                                             nintendo_japan_price_client=NintendoPriceClient(country="JP"))
         finally:
             official_descriptions.close()
             product_pages.close()

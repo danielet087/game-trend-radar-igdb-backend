@@ -353,7 +353,7 @@ def test_a_version_out_before_the_calendar_is_an_earlier_release_never_on_the_ca
 
 
 def test_versions_the_name_checks_left_unconfirmed_are_checked_once_by_store_number():
-    before, after, today = "2026-12-05T09:00:00Z", "2026-12-05T13:30:00Z", date(2026, 12, 6)
+    before, after, today = "2026-12-05T09:00:00Z", "2026-12-06T08:00:00Z", date(2026, 12, 6)
     # Unconfirmed, released long ago or upcoming or without a day: once more, then the usual turns.
     for release in (date(2023, 11, 14), date(2026, 10, 14), date(2027, 3, 2), None):
         assert S.is_due(state(checked=before, evidence=None, outcome="unconfirmed"), game(), release, today)
@@ -426,3 +426,68 @@ def test_an_old_ps5_versions_price_is_read_again_while_another_version_is_coming
     later = state(checked="2027-03-01T03:00:00Z")
     assert S.is_due(later, game(), date(2027, 1, 28), date(2027, 3, 4), date(2027, 3, 7))
     assert not S.is_due(later, game(), date(2027, 1, 28), date(2027, 3, 4))
+
+
+# 2026-12-06, the owner: 「目前PS有商店頁 則以PS商店頁為主 PS商店頁 沒寫日期 那就是日期未定
+# 如果沒有PS商店頁 則一樣用 IGDB來表示」.
+CONCEPT_PAGE = "https://store.playstation.com/zh-hant-tw/concept/10008772"
+
+
+def undated(**changes):
+    return evidence(**{"source_url": CONCEPT_PAGE, "product_id": None, "concept_id": "10008772",
+                       "official_title": "Kitaria Fables 2", "supported_languages": [], "complete": False,
+                       "evidence_type": None, "release_time_utc": None, "date": None,
+                       "release_status": "undated", "store_release_type": "COMING_SOON", **changes})
+
+
+def test_a_store_page_without_a_day_is_valid_undated_evidence():
+    row = S.valid_evidence(undated())
+    assert (row["release_status"], row["store_release_type"], row["date"]) == ("undated", "COMING_SOON", None)
+    product = S.valid_evidence(evidence(release_time_utc=None, date=None, release_status="undated", store_release_type="YEAR"))
+    assert product["release_status"] == "undated" and product["product_id"] == PRODUCT
+    for bad in (undated(date="2027-04-22"), undated(release_time_utc="2027-04-21T16:00:00Z", date="2027-04-22"),
+                undated(store_release_type="DAY_MONTH_YEAR"), undated(store_release_type=None),
+                undated(release_status="soon")):
+        assert S.valid_evidence(bad) is None
+    # A dated row carries no status.
+    assert "release_status" not in S.valid_evidence(evidence())
+
+
+def test_a_ps5_version_its_store_lists_without_a_day_leaves_the_calendar_for_日期未定():
+    stamp = int(datetime(2027, 4, 22, tzinfo=timezone.utc).timestamp())
+    raw = game(name="Kitaria Fables 2", platforms=[{"id": 167}, {"id": 508}],
+               websites=[{"url": "https://store.playstation.com/en-us/concept/10008772"}],
+               release_dates=[{"id": 9, "platform": {"id": 167}, "category": 0, "date": stamp, "region": 8},
+                              {"id": 10, "platform": {"id": 508}, "category": 0, "date": stamp, "region": 8}])
+    request = "https://store.playstation.com/en-tw/concept/10008772"
+    store = {"igdb_id": 123, "name_en": "Kitaria Fables 2", "PS5": {
+        "outcome": "confirmed", "urls": [request], "checked_at": CHECKED, "attempted_at": CHECKED,
+        "request_url": request, "evidence": undated(), "confirmed_at": CHECKED}}
+    row = normalize_game(raw, START, END, CHECKED, store_state=store)
+    assert [(item["platform"], item["date"]) for item in row["releases"]] == [("NS2", "2027-04-22")]
+    assert row["earlier_releases"] == []
+    assert row["undated_releases"] == [{
+        "platform": "PS5", "precision": "undated", "region": "taiwan", "source": "official_registry",
+        "date_basis": "taiwan_store_undated", "store_release_type": "COMING_SOON", "official_source_url": CONCEPT_PAGE,
+        "official_source_name": "PlayStation Store 台灣", "official_verified_at": CHECKED, "official_product_id": None,
+        "official_concept_id": "10008772"}]
+    assert row["platform_urls"]["PS5"] == CONCEPT_PAGE
+    # No store page (or one no longer current): IGDB's day, as before.
+    row = normalize_game(raw, START, END, CHECKED)
+    assert [(item["platform"], item["date"]) for item in row["releases"]] == [("NS2", "2027-04-22"), ("PS5", "2027-04-22")]
+    assert row["undated_releases"] == []
+    late = "2026-10-20T03:00:00Z"
+    assert normalize_game(raw, START, END, late, store_state=store)["undated_releases"] == []
+    # A PS5-only game the store lists without a day has no day on the calendar.
+    alone = game(websites=[{"url": "https://store.playstation.com/en-us/concept/10008772"}])
+    row = normalize_game(alone, START, END, CHECKED, store_state={**store, "name_en": "A game"})
+    assert row["releases"] == [] and "no_exact_release_in_window" in row["eligibility_reasons"]
+
+
+def test_games_not_out_yet_are_read_once_more_for_the_store_pages_own_day():
+    before, after, today = "2026-12-06T03:00:00Z", "2026-12-06T08:00:00Z", date(2026, 12, 6)
+    for release, read in ((date(2027, 3, 9), evidence(players=PLAYERS)), (None, None), (date(2026, 12, 6), None)):
+        assert S.is_due(state(checked=before, evidence=read), game(), release, today)
+        assert not S.is_due(state(checked=after, evidence=read), game(), release, today)
+    # A version already out keeps its turns.
+    assert not S.is_due(state(checked=before, evidence=evidence(players=PLAYERS)), game(), date(2026, 10, 1), today)

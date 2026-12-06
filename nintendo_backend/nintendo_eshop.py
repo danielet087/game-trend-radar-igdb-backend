@@ -1,4 +1,6 @@
-"""The Hong Kong Nintendo eShop: a product's page and its current price.
+"""The Hong Kong Nintendo eShop: a product's page and its current price; and the
+Japan eShop's price, in yen, for a version only Japan's eShop sells (the owner,
+2026-12-06: 「用日圓」, Coral Island's Switch 2 version).
 
 Title IDs come only from Nintendo's own Taiwan and Hong Kong listings
 (nintendo_official). Prices come from the eShop's price service
@@ -18,6 +20,10 @@ import requests
 PRICE_URL = "https://api.ec.nintendo.com/v1/price"
 SOURCE_NAME = "任天堂 eShop 香港"
 CURRENCY = "HKD"
+JAPAN_SOURCE_NAME = "任天堂 eShop 日本"
+JAPAN_CURRENCY = "JPY"
+# The price service's country: its currency and language.
+COUNTRIES = {"HK": (CURRENCY, "zh"), "JP": (JAPAN_CURRENCY, "ja")}
 MAX_IDS = 50
 MAX_REQUESTS = 6
 TIMEOUT_SECONDS = 10
@@ -32,8 +38,8 @@ def title_url(nsuid):
     return f"https://ec.nintendo.com/HK/zh/titles/{nsuid}" if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None
 
 
-def _cents(value):
-    if not isinstance(value, dict) or value.get("currency") != CURRENCY:
+def _cents(value, currency=CURRENCY):
+    if not isinstance(value, dict) or value.get("currency") != currency:
         return None
     raw = value.get("raw_value")
     if not isinstance(raw, str) or not _AMOUNT.fullmatch(raw):
@@ -52,21 +58,22 @@ def _stamp(value):
         return None
 
 
-def parse_price(row, now):
+def parse_price(row, now, currency=CURRENCY):
     """One price row: {status, regular_cents, final_cents, discount_ends_at} or None (no price listed).
+    Amounts are in hundredths of the currency (yen too).
 
     A sale price counts only between its start and end; without both it is
     not shown.
     """
     if not isinstance(row, dict) or row.get("sales_status") not in PRICED:
         return None
-    regular = _cents(row.get("regular_price"))
+    regular = _cents(row.get("regular_price"), currency)
     if regular is None:
         return None
     result = {"status": row["sales_status"], "regular_cents": regular, "final_cents": regular, "discount_ends_at": None}
     discount = row.get("discount_price")
     if isinstance(discount, dict):
-        cents = _cents(discount)
+        cents = _cents(discount, currency)
         start, end = _stamp(discount.get("start_datetime")), _stamp(discount.get("end_datetime"))
         current = now.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         if cents is not None and start and end and start <= current < end and cents < regular:
@@ -74,9 +81,9 @@ def parse_price(row, now):
     return result
 
 
-def parse_prices(document, requested, now):
+def parse_prices(document, requested, now, country="HK"):
     """{nsuid: price or None} for the requested IDs, or None when the reply is off."""
-    if (not isinstance(document, dict) or document.get("country") != "HK"
+    if (country not in COUNTRIES or not isinstance(document, dict) or document.get("country") != country
             or not isinstance(document.get("prices"), list)):
         return None
     result = {}
@@ -86,13 +93,17 @@ def parse_prices(document, requested, now):
         nsuid = str(row["title_id"])
         if nsuid not in requested or nsuid in result:
             return None
-        result[nsuid] = parse_price(row, now)
+        result[nsuid] = parse_price(row, now, COUNTRIES[country][0])
     return result if set(result) == set(requested) else None
 
 
 class NintendoPriceClient:
-    """Hong Kong eShop prices for the matched products, a few requests a day."""
-    def __init__(self, session=None, *, clock=None):
+    """Hong Kong eShop prices for the matched products (country JP: the Japan
+    eShop's, in yen), a few requests a day."""
+    def __init__(self, session=None, *, clock=None, country="HK"):
+        if country not in COUNTRIES:
+            raise ValueError("unknown eShop country")
+        self.country = country
         self.session = session or requests.Session()
         self._owns_session = session is None
         if self._owns_session:
@@ -112,7 +123,8 @@ class NintendoPriceClient:
                     break
                 self.request_count += 1
                 try:
-                    response = self.session.get(PRICE_URL, params={"country": "HK", "lang": "zh", "ids": ",".join(batch)},
+                    response = self.session.get(PRICE_URL, params={"country": self.country, "lang": COUNTRIES[self.country][1],
+                                                                    "ids": ",".join(batch)},
                                                 timeout=TIMEOUT_SECONDS, allow_redirects=False)
                 except requests.RequestException:
                     status = "partial" if prices else "unavailable"
@@ -124,7 +136,7 @@ class NintendoPriceClient:
                     status = "partial" if prices else "unavailable"
                     continue
                 try:
-                    parsed = parse_prices(response.json(), set(batch), self.clock())
+                    parsed = parse_prices(response.json(), set(batch), self.clock(), self.country)
                 except ValueError:
                     parsed = None
                 if parsed is None:

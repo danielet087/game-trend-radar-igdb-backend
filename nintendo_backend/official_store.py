@@ -1,6 +1,10 @@
 """Taiwan store data, adopted ahead of IGDB and kept current.
 
-PS5: the Taiwan PlayStation Store, checked per game on a cadence. NS and NS2:
+PS5: the Taiwan PlayStation Store, checked per game on a cadence; its page is the
+version's date (2026-12-06, the owner: 「目前PS有商店頁 則以PS商店頁為主 PS商店頁 沒寫日期
+那就是日期未定 如果沒有PS商店頁 則一樣用 IGDB」): a day it lists replaces IGDB's, and a
+page that lists none leaves the version undated (undated_release) instead of
+showing IGDB's day. NS and NS2:
 Nintendo's Taiwan and Hong Kong listings (nintendo_official), read once a day
 for every game; the Taiwan pages give the Taiwan day, Nintendo Taiwan's site
 search (nintendo_taiwan_search) also the product's languages, the matched
@@ -32,7 +36,7 @@ from zoneinfo import ZoneInfo
 
 from .languages import LANGUAGE_NAMES, support_entry
 from . import nintendo_eshop, nintendo_schedule, nintendo_taiwan, nintendo_taiwan_search
-from .playstation import (PRODUCT_ID, concept_id as sony_concept_id, official_url as playstation_url,
+from .playstation import (PRODUCT_ID, UNDATED_TYPES, concept_id as sony_concept_id, official_url as playstation_url,
                           product_id as sony_product_id, product_page_url, taiwan_store_urls)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -77,6 +81,9 @@ PLAYERS_SINCE = datetime(2026, 12, 5, 15, 10, tzinfo=timezone.utc)
 # (the owner, 2026-12-06: 「直接修」): a confirmed version whose languages
 # named no Chinese is checked once more.
 NAME_LANGUAGES_SINCE = datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)
+# Checks before the store page became the PS5 version's date (2026-12-06): a game
+# not yet out is read once more, for a concept's own day or none (is_due).
+STORE_DATES_SINCE = datetime(2026, 12, 6, 7, 30, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -201,13 +208,20 @@ def valid_evidence(value):
               "official_title": title, "date": None, "release_time_utc": None,
               "supported_languages": [], "complete": False, "evidence_type": None}
     instant = value.get("release_time_utc")
-    if instant is not None or value.get("date") is not None:
+    if value.get("release_status") not in (None, "undated"):
+        return None
+    if value.get("release_status") == "undated":
+        # The store lists the version without a day: coming soon, or a year or a month.
+        if instant is not None or value.get("date") is not None or value.get("store_release_type") not in UNDATED_TYPES:
+            return None
+        result.update(release_status="undated", store_release_type=value["store_release_type"])
+    elif instant is not None or value.get("date") is not None:
         stamp = _stamp(instant)
         if not stamp or value.get("date") != stamp.astimezone(TAIPEI).date().isoformat():
             return None
         result.update(date=value["date"], release_time_utc=instant)
     elif concept:
-        return None  # A concept proves its identity only together with a release instant.
+        return None  # A concept proves its identity only together with its release: a day, or none.
     codes, complete, kind = value.get("supported_languages"), value.get("complete"), value.get("evidence_type")
     if (not isinstance(codes, list) or len(codes) != len(set(codes)) or any(code not in LANGUAGE_NAMES for code in codes)
             or type(complete) is not bool or (kind is not None and kind not in EVIDENCE_TYPES)
@@ -437,6 +451,18 @@ def taiwan_release(evidence, confirmed_at, igdb_record=None, platform="PS5"):
             "official_release_time_utc": evidence["release_time_utc"] if sony else None}
 
 
+def undated_release(evidence, confirmed_at, platform="PS5"):
+    """The public mark for a PS5 version its Taiwan store page lists without a day
+    (the site shows 日期未定, never IGDB's day), or None."""
+    if platform != "PS5" or not evidence or evidence.get("release_status") != "undated":
+        return None
+    return {"platform": platform, "precision": "undated", "region": "taiwan", "source": "official_registry",
+            "date_basis": "taiwan_store_undated", "store_release_type": evidence["store_release_type"],
+            "official_source_url": evidence["source_url"], "official_source_name": SOURCE_NAME,
+            "official_verified_at": confirmed_at, "official_product_id": evidence["product_id"],
+            "official_concept_id": evidence["concept_id"]}
+
+
 def current_languages(state, platform, checked_at):
     """A platform's product page language list while its read is at most
     LANGUAGE_MAX_AGE old; None otherwise (also for a read without a list)."""
@@ -614,6 +640,9 @@ def is_due(state, game, release_day, today, until=None):
             and isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
             and "players" not in entry["evidence"]):
         return True  # Once more, for the product's player counts (PLAYERS_SINCE).
+    if (today >= STORE_DATES_SINCE.date() and _stamp(entry["checked_at"]) < STORE_DATES_SINCE
+            and (release_day is None or release_day >= today)):
+        return True  # Once more, for the store page's own day or none (STORE_DATES_SINCE).
     if (today >= NAME_LANGUAGES_SINCE.date() and _stamp(entry["checked_at"]) < NAME_LANGUAGES_SINCE
             and isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
             and not entry["evidence"].get("complete")
