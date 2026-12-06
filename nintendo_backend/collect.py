@@ -237,14 +237,17 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     today = datetime.fromisoformat(checked_at.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Taipei")).date()
     raw_by_key = {"igdb:" + str(row["id"]): row for row in raw_games}
     # The last day each game's prices are read: all its versions together.
+    # A game whose console versions its stores all list without a day is checked too
+    # (undated_games): the store's day, once it gives one, puts it back on the calendar.
+    store_games = catalog["games"] + catalog.get("undated_games", [])
     price_until = {public["id"]: official_store.price_until(
         [date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])],
-        pc_days(raw_by_key.get(public["id"]))) for public in catalog["games"]}
+        pc_days(raw_by_key.get(public["id"]))) for public in store_games}
     states, checked, due_games, switch, nintendo, language_read = {}, {}, [], None, None, None
     if playstation_client is not None:
         # The Taiwan PlayStation Store, for the published PS5 games that are due.
         due = []
-        for public in catalog["games"]:
+        for public in store_games:
             if not any(p["code"] == "PS5" for p in public["platforms"]):
                 continue
             row, raw = master["games"][public["id"]], raw_by_key.get(public["id"])

@@ -178,6 +178,35 @@ def test_an_old_ps5_version_is_read_while_another_version_is_coming_and_30_days_
     assert run("2026-12-14T03:00:00Z", master)[2] == [1]
 
 
+def test_a_game_its_store_lists_without_a_day_is_published_apart_and_still_read():
+    # 2026-12-06 (Warhammer 40,000: Dark Heresy; the owner: 「PS5版月曆不出現 只出現在遊戲頁那邊」):
+    # its only console version undated, a Steam version: in undated_games, and its
+    # store page read every 3 days until it gives a day.
+    raw = ps5_game(7, websites=[{"url": TW_URL.replace("en-tw", "en-us")},
+                                {"url": "https://store.steampowered.com/app/3710600/"}])
+    def run(checked_at, found, previous=None):
+        api = Client([{"count": 1}, [{"id": 9, "game": 7, "platform": 167}], {"count": 1}, [raw]])
+        requested = []
+        class Store:
+            def investigate(self, rows):
+                requested.extend(row["id"] for row in rows)
+                return {"games": {"igdb:7": found}}
+        master, public, status = collect(api, start=date(2026, 10, 4), checked_at=checked_at, previous=previous,
+                                         playstation_client=Store())
+        return master, public, status, requested
+    undated = taiwan_result(raw, release_time_utc=None, date=None, release_status="undated",
+                            store_release_type="COMING_SOON", supported_languages=[], complete=False, evidence_type=None)
+    master, public, status, requested = run("2026-10-04T03:00:00Z", undated)
+    assert requested == [7] and public["games"] == [] and status["undated_count"] == 1
+    assert [row["id"] for row in public["undated_games"]] == ["igdb:7"]
+    assert public["undated_games"][0]["undated_releases"][0]["store_release_type"] == "COMING_SOON"
+    # Two days on it is not due; four days on it is, and the store's day puts it back on the calendar.
+    assert run("2026-10-06T03:00:00Z", undated, master)[3] == []
+    master, public, status, requested = run("2026-10-08T03:00:00Z", taiwan_result(raw), master)
+    assert requested == [7] and public["undated_games"] == [] and status["undated_count"] == 0
+    assert [(row["platform"], row["date"]) for row in public["games"][0]["releases"]] == [("PS5", "2027-03-02")]
+
+
 def test_store_checks_follow_the_cadence_and_resume_from_the_master():
     games = [ps5_game(1, 100), ps5_game(2)]
     api = Client([{"count": 2}, [{"id": 4, "game": 1, "platform": 167}, {"id": 5, "game": 2, "platform": 167}], {"count": 2}, games])

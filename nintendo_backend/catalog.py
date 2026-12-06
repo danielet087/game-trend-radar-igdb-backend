@@ -451,6 +451,24 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     return result
 
 
+_STEAM_APP = re.compile(r"^https://store\.steampowered\.com/app/([1-9][0-9]*)(?:/[^/?#]*)?/?$")
+
+
+def undated_with_steam(row):
+    """A game every tracked console version of which its store lists without a
+    day (undated_releases), qualified otherwise, that IGDB links to one Steam app.
+
+    It is published apart (undated_games), so the site can show those versions on
+    the Steam game's page only and never on the calendar (2026-12-06, the owner:
+    「PS5版月曆不出現 只出現在遊戲頁那邊」; Warhammer 40,000: Dark Heresy).
+    """
+    apps = {match.group(1) for website in row.get("websites") or []
+            if isinstance(website, dict) and isinstance(website.get("url"), str)
+            and (match := _STEAM_APP.match(website["url"]))}
+    return (row.get("eligibility_reasons") == ["no_exact_release_in_window"] and bool(row.get("undated_releases"))
+            and not row.get("releases") and not row.get("earlier_releases") and len(apps) == 1)
+
+
 def validate_retained_candidate(row, id_, checked_at):
     """Validate an existing nonpublic ledger row without reinterpreting its raw data.
 
@@ -577,19 +595,23 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
                   "release_date_policy": official_store.RELEASE_DATE_POLICY, "complete": complete,
                   "ledger_complete": True, "lookup_complete": complete, "public_complete": True}
     master = {"schema_version": 1, "generated_at": checked_at, "window": window, "source": provenance, "games": games}
-    public = []
+    public, undated_public = [], []
     for row in games.values():
-        if row["calendar_eligible"]:
-            public.append({key: deepcopy(value) for key, value in row.items()
-                           if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
+        if row["calendar_eligible"] or undated_with_steam(row):
+            (public if row["calendar_eligible"] else undated_public).append(
+                {key: deepcopy(value) for key, value in row.items()
+                 if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
     public.sort(key=lambda row: (min(r["date"] for r in row["releases"]), row["id"]))
+    undated_public.sort(key=lambda row: row["id"])
     counts = {status: sum(row["popularity_status"] == status for row in games.values())
               for status in ("qualified", "observe", "below_threshold", "unknown")}
-    catalog = {"schema_version": 1, "generated_at": checked_at, "window": window, "source": provenance, "games": public}
+    catalog = {"schema_version": 1, "generated_at": checked_at, "window": window, "source": provenance, "games": public,
+               "undated_games": undated_public}
     refresh = {"schema_version": 1, "generated_at": checked_at, "complete": complete,
                "ledger_complete": True, "lookup_complete": complete, "public_complete": True,
                "status": "complete" if complete else "partial",
-               "candidate_count": len(games), "public_count": len(public), "popularity_counts": counts,
+               "candidate_count": len(games), "public_count": len(public), "undated_count": len(undated_public),
+               "popularity_counts": counts,
                "content_review_count": sum(row["content_screening"]["status"] == "review" for row in games.values()),
                "content_excluded_count": sum(row["content_screening"]["status"] == "excluded" for row in games.values()),
                "pending_count": len(retained_ids), "unavailable_count": len(retained_ids),

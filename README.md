@@ -118,9 +118,9 @@ PS5（IGDB 平台 ID `167`）沿用每日 08:30 同一收集器、hypes ≥ 30�
 - **台灣商店頁就是 PS5 版的日期**（2026-12-06 起，擁有者：「目前PS有商店頁 則以PS商店頁為主 PS商店頁 沒寫日期 那就是日期未定 如果沒有PS商店頁 則一樣用 IGDB來表示」）：
   - 商店寫了哪一天（`releaseDate` 是 `DAY_MONTH_YEAR`）就用那一天（時刻換算台灣時區），頁面顯示的 UTC 時間要一致（英文頁「9/3/2027 05:00 PM UTC」日/月/年、中文頁「2027/3/9 05:00 PM UTC」年/月/日，兩種都讀；補充3）。concept 是不是 PS5 版：頁面沒有說它只是別的平台的（concept 的平台清單有列就要有 PS5；PS5 的相容說明是空的、別的平台卻有說明的不算；頁面顯示的版本標題有寫就要有 PS5 版）。頁面也列了 PS4 版（跨世代）的 concept 不用它的日子（可能是 PS4 版的），寫「日期未定」的照樣採用。
   - concept 裡還沒有任何在賣的遊戲（例：Baptiste 只列 Demo）：用 concept 自己的日期。concept 頁上的本體沒帶自己的日期（例：Metro 2039）：concept 的每個商品都是 PS5 時，用 concept 的日期。
-  - 商店沒寫哪一天（`COMING_SOON`「推出日期尚未決定」，或只寫年、季、月：`YEAR`、`QUARTER_YEAR`、`MONTH_YEAR`）：日期未定。PS5 不放 IGDB 的日期（月曆、`earlier_releases` 都沒有），改公開 `undated_releases`：`{platform: PS5, precision: undated, region: taiwan, source: official_registry, date_basis: taiwan_store_undated, store_release_type, official_source_url, official_source_name: PlayStation Store 台灣, official_verified_at, official_product_id, official_concept_id}`，網站寫「日期未定」。只有 PS5 一個平台的遊戲因此沒有日期時，照一般沒有日期的遊戲處理（不上月曆）。
+  - 商店沒寫哪一天（`COMING_SOON`「推出日期尚未決定」，或只寫年、季、月：`YEAR`、`QUARTER_YEAR`、`MONTH_YEAR`）：日期未定。PS5 不放 IGDB 的日期（月曆、`earlier_releases` 都沒有），改公開 `undated_releases`：`{platform: PS5, precision: undated, region: taiwan, source: official_registry, date_basis: taiwan_store_undated, store_release_type, official_source_url, official_source_name: PlayStation Store 台灣, official_verified_at, official_product_id, official_concept_id}`，網站寫「日期未定」。追蹤的主機版本都這樣沒有日期、其他條件都符合、IGDB 又連到一個 Steam 版的遊戲（例：Warhammer 40,000: Dark Heresy），另外放在 `undated_games`（欄位跟 `games` 一樣、`releases` 是空的），網站只在那款 Steam 遊戲的頁面顯示這個版本「日期未定」，月曆、卡片都不出現（擁有者 12-06：「PS5版月曆不出現 只出現在遊戲頁那邊」）；這些遊戲的台灣商店頁照樣每 3 天查，商店給了日期就回到 `games`。沒有 Steam 版的照一般沒有日期的遊戲處理（不發布）。
   - 沒有台灣商店頁（IGDB 沒連、或台灣沒賣）：照舊用 IGDB。
-  - 12-06 07:30（UTC）以前查過、還沒上市（或沒有日期）的遊戲，再查一次（`STORE_DATES_SINCE`）。
+  - 12-06 07:30（UTC）以前查過、還沒上市（或沒有日期）的遊戲，再查一次（`STORE_DATES_SINCE`）；IGDB 的日期已經過了、但商店沒給過日期的版本也再查一次（例：歸零巡禮，商店只寫 2026，網站原本留著 IGDB 的 11/03）。
 - 確認到的資料直接採用，排在 IGDB 前面：
   - 發售時間換算台灣時區當作 PS5 版的日期（`source: official_registry`、`region: taiwan`、`taiwan_release_confirmed: true`、`official_release_time_utc`）；IGDB 自己的日期與時間戳留在 `source_date`／`source_timestamp`，網站可以說明「原始 IGDB 日期為…，已依台灣官方日期修正」。`release_records` 仍是 IGDB 原始記錄。
   - PS5 語言：台灣商店的語言表（完整清單標 confirmed，只有標題標示的標 partial）；已核對登錄檔有完整清單、商店只有部分時，保留登錄檔。

@@ -153,10 +153,10 @@ def test_a_version_the_store_has_not_confirmed_is_checked_daily_for_a_week_after
     assert not due("2027-03-09T03:00:00Z", release, date(2027, 3, 10))  # day 8: done
     # Until 2026-12-05 a version was checked once after release: one more check within 30 days.
     assert due("2026-11-13T03:00:00Z", date(2026, 11, 12), date(2026, 12, 5))
-    assert not due("2026-12-05T14:00:00Z", date(2026, 11, 12), date(2026, 12, 6))
+    assert not due("2026-12-06T08:00:00Z", date(2026, 11, 12), date(2026, 12, 7))
     # Over 30 days: only the one check by store number (NUMBERS_SINCE), then no more.
     assert due("2026-10-13T03:00:00Z", date(2026, 10, 12), date(2026, 12, 5))
-    assert not due("2026-12-05T14:00:00Z", date(2026, 10, 12), date(2026, 12, 7))
+    assert not due("2026-12-06T08:00:00Z", date(2026, 10, 12), date(2026, 12, 7))
 
 
 def test_a_changed_igdb_link_is_checked_at_once():
@@ -484,10 +484,45 @@ def test_a_ps5_version_its_store_lists_without_a_day_leaves_the_calendar_for_日
     assert row["releases"] == [] and "no_exact_release_in_window" in row["eligibility_reasons"]
 
 
+def test_a_game_with_only_an_undated_ps5_version_and_a_steam_version_is_published_apart():
+    """2026-12-06, the owner: 「PS5版月曆不出現 只出現在遊戲頁那邊」 (Warhammer 40,000: Dark Heresy)."""
+    from nintendo_backend.catalog import build_documents
+    request = "https://store.playstation.com/en-tw/concept/10008772"
+    store = {"igdb_id": 123, "name_en": "A game", "PS5": {
+        "outcome": "confirmed", "urls": [request], "checked_at": CHECKED, "attempted_at": CHECKED,
+        "request_url": request, "evidence": undated(), "confirmed_at": CHECKED}}
+    steam = {"url": "https://store.steampowered.com/app/3710600/Warhammer_40000_Dark_Heresy/"}
+    concept = {"url": "https://store.playstation.com/en-us/concept/10008772"}
+    master, catalog, status = build_documents([game(websites=[concept, steam])], start=START, checked_at=CHECKED,
+                                              store_states={"igdb:123": store})
+    assert catalog["games"] == [] and status["public_count"] == 0 and status["undated_count"] == 1
+    [row] = catalog["undated_games"]
+    assert row["id"] == "igdb:123" and row["releases"] == [] and row["platform_urls"] == {"PS5": CONCEPT_PAGE}
+    assert [item["platform"] for item in row["undated_releases"]] == ["PS5"]
+    assert "raw" not in row and "official_store" not in row and not master["games"]["igdb:123"]["calendar_eligible"]
+    # Without a Steam version (or with two), or not qualified otherwise: not published.
+    for websites, changes in (([concept], {}), ([concept, steam, {"url": "https://store.steampowered.com/app/42/"}], {}),
+                              ([concept, steam], {"hypes": 10})):
+        _, catalog, status = build_documents([game(websites=websites, **changes)], start=START, checked_at=CHECKED,
+                                             store_states={"igdb:123": store})
+        assert catalog["games"] == [] and catalog["undated_games"] == [] and status["undated_count"] == 0
+    # The store's day puts it back on the calendar.
+    dated = {**store, "PS5": {**store["PS5"], "evidence": evidence(product_id=None, concept_id="10008772",
+                                                                   source_url=CONCEPT_PAGE)}}
+    _, catalog, _ = build_documents([game(websites=[concept, steam])], start=START, checked_at=CHECKED,
+                                    store_states={"igdb:123": dated})
+    assert [item["platform"] for item in catalog["games"][0]["releases"]] == ["PS5"] and catalog["undated_games"] == []
+
+
 def test_games_not_out_yet_are_read_once_more_for_the_store_pages_own_day():
     before, after, today = "2026-12-06T03:00:00Z", "2026-12-06T08:00:00Z", date(2026, 12, 6)
     for release, read in ((date(2027, 3, 9), evidence(players=PLAYERS)), (None, None), (date(2026, 12, 6), None)):
         assert S.is_due(state(checked=before, evidence=read), game(), release, today)
         assert not S.is_due(state(checked=after, evidence=read), game(), release, today)
-    # A version already out keeps its turns.
+    # A version already out keeps its turns once the store gave its day.
     assert not S.is_due(state(checked=before, evidence=evidence(players=PLAYERS)), game(), date(2026, 10, 1), today)
+    # Past IGDB's day without one from the store (2026-12-06, 歸零巡禮: the page says
+    # only 2026 and the site kept IGDB's 11/03): read once more as well.
+    for read in (None, {k: v for k, v in evidence(players=PLAYERS).items() if k != "date"}):
+        assert S.is_due(state(checked=before, evidence=read), game(), date(2026, 11, 3), today)
+        assert not S.is_due(state(checked=after, evidence=read), game(), date(2026, 11, 3), date(2026, 12, 7))

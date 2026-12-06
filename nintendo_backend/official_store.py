@@ -82,7 +82,8 @@ PLAYERS_SINCE = datetime(2026, 12, 5, 15, 10, tzinfo=timezone.utc)
 # named no Chinese is checked once more.
 NAME_LANGUAGES_SINCE = datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)
 # Checks before the store page became the PS5 version's date (2026-12-06): a game
-# not yet out is read once more, for a concept's own day or none (is_due).
+# not yet out is read once more, for a concept's own day or none (is_due); so is a
+# version past IGDB's day that the store never dated (歸零巡禮, 2026-12-06 16:02).
 STORE_DATES_SINCE = datetime(2026, 12, 6, 7, 30, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
@@ -615,6 +616,12 @@ def price_until(console_days, pc_days=()):
     return max(days) + timedelta(days=PRICE_DAYS_AFTER_RELEASE) if days else None
 
 
+def _store_day(entry):
+    """Whether the Taiwan store gave this version its day (the evidence has one)."""
+    evidence = entry.get("evidence")
+    return isinstance(evidence, dict) and bool(evidence.get("date"))
+
+
 def is_due(state, game, release_day, today, until=None):
     """Every 3 days until release, daily in the last 14 days, and after it.
 
@@ -641,8 +648,11 @@ def is_due(state, game, release_day, today, until=None):
             and "players" not in entry["evidence"]):
         return True  # Once more, for the product's player counts (PLAYERS_SINCE).
     if (today >= STORE_DATES_SINCE.date() and _stamp(entry["checked_at"]) < STORE_DATES_SINCE
-            and (release_day is None or release_day >= today)):
-        return True  # Once more, for the store page's own day or none (STORE_DATES_SINCE).
+            and (release_day is None or release_day >= today or not _store_day(entry))):
+        # Once more, for the store page's own day or none (STORE_DATES_SINCE); also a
+        # version past IGDB's day that the store never dated (2026-12-06, 歸零巡禮：
+        # its page says only 2026, and the site kept IGDB's 11/03).
+        return True
     if (today >= NAME_LANGUAGES_SINCE.date() and _stamp(entry["checked_at"]) < NAME_LANGUAGES_SINCE
             and isinstance(entry.get("evidence"), dict) and entry["evidence"].get("product_id")
             and not entry["evidence"].get("complete")
