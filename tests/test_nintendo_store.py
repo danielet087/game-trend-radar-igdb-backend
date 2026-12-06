@@ -276,6 +276,30 @@ def test_the_next_day_without_any_page_keeps_everything_and_a_failed_price_read_
     assert status["nintendo_official"]["languages"] == {"due_count": 1, "request_count": 1, "outcomes": {"unavailable": 1}}
 
 
+def test_prices_are_read_only_until_30_days_after_a_games_latest_day():
+    # 2026-12-06, the owner: 「以最新平台一個月後 就刪掉遊戲價格」.
+    (master, public, _), _ = collected()
+    latest = {row["igdb_id"]: max(r["date"] for r in row["releases"]) for row in public["games"]}
+    assert latest == {1001: "2026-11-12", 1002: "2026-11-05"}
+    prices = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)})
+    (_, public, status), _ = collected(previous=master, checked_at="2026-12-08T00:30:00Z", start=date(2026, 12, 8),
+                                       prices=prices)
+    assert prices.calls == [[METAPHOR]]  # Zelda's prices ended on 12/5.
+    games = {row["igdb_id"]: row for row in public["games"]}
+    assert games[1001]["platform_prices"]["NS2"]["checked_at"] == "2026-12-08T00:30:00Z"
+    assert "NS2" not in (games[1002].get("platform_prices") or {})  # Its last price is over a week old.
+    assert status["nintendo_official"]["price"]["product_count"] == 1
+
+
+def test_an_unreleased_product_with_its_price_listed_shows_it():
+    # 2026-12-06, the owner: 「未發售但已標價 "HK$148" 就好」.
+    prices = Prices({METAPHOR: price(14800, 14800, status="unreleased"), OCARINA: price(44900, 44900)})
+    (master, public, status), _ = collected(prices=prices)
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    assert meta["platform_prices"]["NS2"]["status"] == "unreleased" and meta["platform_prices"]["NS2"]["final_cents"] == 14800
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+
+
 class Japan:
     """Nintendo Japan's search: {name: [search result items]}."""
     def __init__(self, replies=None, status="ok"):

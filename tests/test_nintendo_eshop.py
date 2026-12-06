@@ -32,13 +32,17 @@ def test_prices_in_cents_with_a_running_sale_and_its_end():
     assert E.parse_price(row(discount=sale()), NOW) == {"status": "onsale", "regular_cents": 37400, "final_cents": 18700,
                                                         "discount_ends_at": "2026-11-27T14:59:59Z"}
     assert E.parse_price(row(status="preorder", regular="240"), NOW)["status"] == "preorder"
+    # 2026-12-06, the owner: 「未發售但已標價 "HK$148" 就好」 (Sombras: Negative Frames, Switch 2).
+    assert E.parse_price(row(status="unreleased", regular="148"), NOW) == {
+        "status": "unreleased", "regular_cents": 14800, "final_cents": 14800, "discount_ends_at": None}
     assert E.parse_price(row(regular="0"), NOW)["final_cents"] == 0
     assert E.parse_price(row(regular="449.5"), NOW)["regular_cents"] == 44950
     # A sale not started, already over or without its times shows the regular price.
     for discount in (sale(start="2026-11-21T00:00:00Z"), sale(end="2026-11-19T00:00:00Z"), sale(start=None)):
         assert E.parse_price(row(discount=discount), NOW)["final_cents"] == 37400
-    # Not for sale, or no readable price: no price.
-    for value in (row(status="not_found", regular=None), row(status="unreleased"), row(regular="HKD 374"),
+    # Not for sale, no price listed yet, or no readable price: no price.
+    for value in (row(status="not_found", regular=None), row(status="unreleased", regular=None),
+                  row(status="sales_termination"), row(regular="HKD 374"),
                   {**row(), "regular_price": {"currency": "JPY", "raw_value": "374"}}):
         assert E.parse_price(value, NOW) is None
 

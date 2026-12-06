@@ -43,9 +43,16 @@ RELEASE_DATE_POLICY = "taiwan_store_then_nintendo_japan_then_igdb_taipei_v2"
 SOURCE_NAME = "PlayStation Store 台灣"
 MAX_AGE = timedelta(days=14)
 FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
-# A released PS5 game's Taiwan product page is read again every three days for
-# this long, for its price; its Taiwan day stays final.
+# A game's prices are read for all its versions together (the owner, 2026-12-06:
+# 「以最新平台一個月後 就刪掉遊戲價格」, 「從NS2平台被抓到要準備上市的時候 之前舊平台價格就要開始追蹤」):
+# while one version has an upcoming day, until this long after its latest
+# version's day; an old version's price is read again while another is coming.
+# A released PS5 version's Taiwan product page is read every three days for it;
+# its Taiwan day stays final.
 PRICE_DAYS_AFTER_RELEASE = 30
+# Steam's day is not known here: IGDB's PC day stands in for it, counted this
+# many days later in case Steam's is later.
+PC_DAY_MARGIN_DAYS = 7
 # A released PS5 version the Taiwan store has not confirmed is checked daily
 # for this many days from its release day: the store often lists it late.
 RECHECK_DAYS_AFTER_RELEASE = 7
@@ -120,7 +127,7 @@ def valid_price(value, currency):
 
     Amounts are in cents; only a sale price below the regular one has an end time.
     """
-    if not isinstance(value, dict) or value.get("currency") != currency or value.get("status") not in nintendo_eshop.SELLING:
+    if not isinstance(value, dict) or value.get("currency") != currency or value.get("status") not in nintendo_eshop.PRICED:
         return None
     regular, final, ends = value.get("regular_cents"), value.get("final_cents"), value.get("discount_ends_at")
     if (type(regular) is not int or type(final) is not int or not 0 <= final <= regular <= 100_000_000
@@ -575,14 +582,22 @@ def apply_languages(languages, evidence, confirmed_at):
     return True
 
 
-def is_due(state, game, release_day, today):
+def price_until(console_days, pc_days=()):
+    """The last day a game's prices are read: PRICE_DAYS_AFTER_RELEASE after its
+    latest exact day (a PC day counts PC_DAY_MARGIN_DAYS later), or None."""
+    days = [*console_days, *(day + timedelta(days=PC_DAY_MARGIN_DAYS) for day in pc_days)]
+    return max(days) + timedelta(days=PRICE_DAYS_AFTER_RELEASE) if days else None
+
+
+def is_due(state, game, release_day, today, until=None):
     """Every 3 days until release, daily in the last 14 days, and after it.
 
-    release_day is the PS5 day the calendar shows (the Taiwan one when current).
+    release_day is the PS5 day the game page shows (the Taiwan one when current).
     A changed set of IGDB-linked items is checked at once; a check without an
     answer (an error, the budget or a rate limit) is repeated the next day.
-    After release, a confirmed Taiwan product is read every 3 days for
-    PRICE_DAYS_AFTER_RELEASE more days, for its price; one the store has not
+    After release, a confirmed Taiwan product is read every 3 days for its price
+    while the game's prices are read (until: price_until(); by default
+    PRICE_DAYS_AFTER_RELEASE after the PS5 day); one the store has not
     confirmed is checked daily for RECHECK_DAYS_AFTER_RELEASE days (2026-12-05).
     """
     entry = (state or {}).get("PS5") or {}
@@ -614,8 +629,8 @@ def is_due(state, game, release_day, today):
             return last < today and (since <= RECHECK_DAYS_AFTER_RELEASE
                                      or last < RECHECK_SINCE and since <= PRICE_DAYS_AFTER_RELEASE)
         product = entry["evidence"].get("product_id")
-        return (bool(product) and since <= PRICE_DAYS_AFTER_RELEASE
-                and (today - last).days >= FAR_INTERVAL_DAYS)
+        until = until or release_day + timedelta(days=PRICE_DAYS_AFTER_RELEASE)
+        return bool(product) and today <= until and (today - last).days >= FAR_INTERVAL_DAYS
     if today >= release_day:
         return True
     interval = 1 if (release_day - today).days <= NEAR_WINDOW_DAYS else FAR_INTERVAL_DAYS

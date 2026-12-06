@@ -26,6 +26,9 @@ FORMATS = {0: "YYYYMMMMDD", 1: "YYYYMMMM", 2: "YYYY", 3: "YYYYQ1",
            4: "YYYYQ2", 5: "YYYYQ3", 6: "YYYYQ4", 7: "TBD"}
 REGIONS = {1: "europe", 2: "north_america", 3: "australia", 4: "new_zealand",
            5: "japan", 6: "china", 7: "asia", 8: "worldwide", 9: "korea", 10: "brazil"}
+EXACT_FORMATS = {"YYYYMMMMDD", "YYYYMMDD"}
+# IGDB's PC (Microsoft Windows): its day stands in for a game's Steam day (official_store.price_until).
+PC_PLATFORM_ID = 6
 ALLOWED_TYPES = {"main_game", "standalone_expansion", "remake", "remaster", "expanded_game", "port"}
 CATEGORIES = {0: "main_game", 4: "standalone_expansion", 8: "remake", 9: "remaster", 10: "expanded_game", 11: "port"}
 EXPLICIT = re.compile(r"\b(?:hentai|pornograph(?:y|ic)|sex game|adult game|sexually explicit|"
@@ -75,6 +78,30 @@ def safe_url(value, allowed_domains=None):
     return value
 
 
+def date_format(row):
+    format_ref = row.get("date_format")
+    fmt = format_ref.get("format") if isinstance(format_ref, dict) else None
+    if not fmt:
+        fmt = FORMATS.get(row.get("category")) if type(row.get("category")) is int else None
+    return str(fmt).upper().replace(" ", "") if fmt else "UNKNOWN"
+
+
+def pc_days(game):
+    """IGDB's exact PC (Windows) days for a game, in Taiwan time: the stand-in for
+    its Steam day. A row that is unclear, cancelled or rumored is left out."""
+    days = set()
+    for row in (game.get("release_dates") if isinstance(game, dict) else None) or []:
+        platform = row.get("platform") if isinstance(row, dict) else None
+        status = row.get("status") if isinstance(row, dict) else None
+        stamp = row.get("date") if isinstance(row, dict) else None
+        if (not isinstance(platform, dict) or platform.get("id") != PC_PLATFORM_ID or date_format(row) not in EXACT_FORMATS
+                or str((status.get("name") if isinstance(status, dict) else None) or "").lower().startswith(("cancel", "rumor"))
+                or type(stamp) is not int or not 0 <= stamp < 253402300800):
+            continue
+        days.add(datetime.fromtimestamp(stamp, timezone.utc).astimezone(TAIPEI).date())
+    return sorted(days)
+
+
 def release_record(row):
     if not isinstance(row, dict):
         raise CollectionError("invalid_release_metadata")
@@ -82,12 +109,8 @@ def release_record(row):
     platform_id = platform_ref["id"]
     if platform_id not in PLATFORMS:
         return None
-    format_ref = row.get("date_format")
-    fmt = format_ref.get("format") if isinstance(format_ref, dict) else None
-    if not fmt:
-        fmt = FORMATS.get(row.get("category")) if type(row.get("category")) is int else None
-    fmt = str(fmt).upper().replace(" ", "") if fmt else "UNKNOWN"
-    exact = fmt in {"YYYYMMMMDD", "YYYYMMDD"}
+    fmt = date_format(row)
+    exact = fmt in EXACT_FORMATS
     timestamp = row.get("date")
     utc_day = taipei_day = None
     if timestamp is not None:
