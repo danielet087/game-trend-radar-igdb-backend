@@ -462,7 +462,11 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     result = {"id": "igdb:" + str(game["id"]), "igdb_id": game["id"],
               **naming,
               "hypes": hypes, "hypes_status": "missing" if hypes is None else "available",
-              "popularity_status": popularity, "platforms": tracked, "known_platforms": known,
+              "popularity_status": popularity,
+              # Listed at the owner's request (REQUESTED_GAMES): the site then reads its
+              # game type, a day after the window or only an earlier day as the owner's call.
+              **({"listed_on_request": True} if requested else {}),
+              "platforms": tracked, "known_platforms": known,
               "platform_language_support": languages,
               "platform_editions": platform_editions(game, tracked, language_registry),
               "game_modes": game_modes(game), "multiplayer_modes": multiplayer_modes(game),

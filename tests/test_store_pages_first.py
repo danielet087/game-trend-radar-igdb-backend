@@ -212,7 +212,8 @@ def on_request(monkeypatch):
     monkeypatch.setattr(popularity, "REQUESTED_LISTED", True)
 
 
-def test_until_the_site_reads_them_the_requested_games_are_tracked_not_listed_on_request():
+def test_with_the_switch_off_the_requested_games_are_tracked_not_listed_on_request(monkeypatch):
+    monkeypatch.setattr(popularity, "REQUESTED_LISTED", False)
     exterminauts = raw_game(414975, "Exterminauts", tbd(167), hypes=2, platforms=(167,))
     row = normalize_game(exterminauts, START, END, CHECKED)
     assert row["eligibility_reasons"] == ["hypes_below_threshold", "no_exact_release_in_window"]
@@ -221,6 +222,19 @@ def test_until_the_site_reads_them_the_requested_games_are_tracked_not_listed_on
     early = raw_game(414975, "Exterminauts", exact("2025-02-01", 167), hypes=2, platforms=(167,))
     master, public, _ = build_documents([early], start=START, checked_at=CHECKED)
     assert public["games"] == [] and master["games"]["igdb:414975"]["popularity_basis"] is None
+    assert "listed_on_request" not in master["games"]["igdb:414975"]
+
+
+def test_the_requested_games_are_listed_on_request_now():
+    # On since 2026-12-08, with the site reading such rows.
+    assert popularity.REQUESTED_LISTED is True
+    early = raw_game(414975, "Exterminauts", exact("2025-02-01", 167), hypes=2, platforms=(167,))
+    other = raw_game(2101, "Other", exact("2026-12-20", 167), hypes=40, platforms=(167,))
+    _, public, _ = build_documents([early, other], start=START, checked_at=CHECKED)
+    rows = {row["igdb_id"]: row for row in public["games"]}
+    # The row says why the site sees no interest, day or type rule met.
+    assert rows[414975]["listed_on_request"] is True and rows[414975]["popularity_basis"] == "owner_request"
+    assert "listed_on_request" not in rows[2101]
 
 
 def test_a_requested_game_is_listed_whatever_its_interest_or_day(on_request):
