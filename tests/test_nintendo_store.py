@@ -516,10 +516,10 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert (release["date"], release["region"], release["official_source_url"]) == ("2026-11-30", "taiwan", PIXEL_PAGE)
     assert row["platform_language_support"]["NS"]["status"] == "confirmed"
     assert master["games"]["igdb:1003"][C.FIELD] == {"igdb_id": 1003, "links": {PIXEL_US: {
-        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED}}}
+        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}}}}
     assert C.FIELD not in row and codes.urls == [PIXEL_US]
     assert status["nintendo_codes"] == {"source": C.SOURCE, "due_count": 1, "request_count": 1,
-                                        "outcomes": {"ok": 1}, "games_with_codes": 1}
+                                        "outcomes": {"ok": 1}, "games_with_codes": 1, "games_with_languages": 0}
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
     # A stored read that does not hold up fails the rebuild. (The reads only steer the matching;
     # what they found is the Taiwan evidence, checked on its own.)
@@ -535,6 +535,36 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert again.urls == [] and status["nintendo_codes"]["due_count"] == 0
     assert next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"][0]["region"] == "taiwan"
     assert master["games"]["igdb:1003"][C.FIELD]["links"][PIXEL_US]["checked_at"] == CHECKED
+
+
+def test_the_us_eshops_languages_are_the_last_source_and_the_publisher_rebuilds_them():
+    # Hitman: Absolution's Switch version (the owner, 2026-12-08): sold in neither Taiwan,
+    # Hong Kong nor Japan, its US eShop page lists its languages.
+    games = [metaphor(), ocarina(), pixel(websites=[{"url": PIXEL_US}])]
+    codes = Codes({PIXEL_US: {"status": "ok", "codes": ["HACPBQ4FA"],
+                              "languages": {"HACPBQ4FA": ["English", "French", "Klingon"]}}})
+    (master, public, status), _ = collected(games=games, codes=codes)
+    row = next(row for row in public["games"] if row["igdb_id"] == 1003)
+    support = row["platform_language_support"]["NS"]
+    assert (support["status"], support["region"], support["source"], support["source_url"], support["checked_at"]) == (
+        "partial", "north_america", "任天堂 eShop 美國", PIXEL_US, CHECKED)
+    assert support["languages"] == {"tchinese": None, "schinese": None, "english": True, "chinese": None}
+    assert status["nintendo_codes"]["games_with_languages"] == 1
+    # The receipt: where each version's languages come from, and how many have none.
+    assert status["nintendo_languages"] == {"schema_version": 1, "platforms": {
+        "NS": {"version_count": 1, "unknown_count": 0, "regions": {"north_america": 1}},
+        "NS2": {"version_count": 2, "unknown_count": 1, "regions": {"hong_kong": 1}}}}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    for forge in (lambda m, p: m[C.FIELD]["links"][PIXEL_US]["languages"].update(HACPBQ4FA=["Japanese"]),
+                  lambda m, p: p["platform_language_support"]["NS"]["languages"].update(tchinese=True)):
+        bundle = deepcopy((master, public, status))
+        forge(bundle[0]["games"]["igdb:1003"], next(row for row in bundle[1]["games"] if row["igdb_id"] == 1003))
+        with pytest.raises(PublishError):
+            validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+    # A Taiwan list comes first: the US eShop's is then not used.
+    (_, public, _), _ = collected(games=games, codes=codes, search=Search())
+    row = next(row for row in public["games"] if row["igdb_id"] == 1003)
+    assert row["platform_language_support"]["NS"]["region"] == "taiwan"
 
 
 def test_japans_languages_reach_the_page_and_the_publisher_rebuilds_them():

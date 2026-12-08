@@ -374,10 +374,15 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     # The Taiwan store item the PS5 day or languages came from is a shop link too.
     if store_evidence and store_evidence["source_url"] not in playstation_urls:
         playstation_urls.append(store_evidence["source_url"])
+    # The software codes of the US eShop pages IGDB links today (nintendo_codes).
+    code_reads = nintendo_codes.validated_state(
+        game, (previous or {}).get(nintendo_codes.FIELD) if code_state is _FROM_PREVIOUS else code_state, checked_at)
     languages = platform_language_support(game, tracked, language_registry)
     official_store.apply_languages(languages, store_evidence, confirmed_at)
     official_store.apply_switch_languages(languages, store, checked_at)
     nintendo_japan.apply_languages(languages, japan, checked_at)
+    # The last source: the US eShop pages' lists (the owner, 2026-12-08).
+    nintendo_codes.apply_languages(languages, code_reads)
     # Nintendo's own listings matched an eShop product: its Hong Kong eShop page
     # is the shop, and its official title a Chinese name the game may lack.
     products = official_store.nintendo_products(store)
@@ -428,9 +433,6 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         result[official_store.FIELD] = store
     if japan:
         result[nintendo_japan.FIELD] = japan
-    # The software codes of the US eShop pages IGDB links today (nintendo_codes).
-    code_reads = nintendo_codes.validated_state(
-        game, (previous or {}).get(nintendo_codes.FIELD) if code_state is _FROM_PREVIOUS else code_state, checked_at)
     if code_reads:
         result[nintendo_codes.FIELD] = code_reads
     result.update(describe(game, previous=previous, official_candidates=description_candidates(

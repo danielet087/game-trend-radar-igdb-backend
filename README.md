@@ -177,7 +177,9 @@ NS／NS2 版沒有台灣發售日時，月曆改用任天堂日本的發售日�
 
 - 來源：IGDB 連到的美國 eShop 商品頁（`https://www.nintendo.com/us/store/products/<slug>/`；`/store/products/`、`/US/store/products/`、舊的 `/games/detail/` 都換成這個網址）。頁面 Next.js 資料裡這個商品（`urlKey` 等於網址的 slug）的 `productCode`，例：`BEEPAA2RA`＝硬體（HAC Switch、BEE Switch 2）＋P＋5 碼軟體代碼（AA2RA）。任天堂日本搜尋的 `icode`、任天堂台灣網站搜尋的 `softCode` 是同一個 5 碼代碼。12-05 抽查：IGDB 有連美國頁的 Switch 遊戲 108 款，106 款讀得到代碼；台灣比對多對到 19 個版本（NS2 Edition 5 個，其他 14 個多半是名稱不同），原本對到的不變。
 - 頻率：每個連結讀一次，讀到的代碼在 IGDB 還連著這頁時一直有效（IGDB 拿掉或換掉連結，代碼跟著拿掉）。IGDB 每天重讀，新增或換掉的連結當天就讀。沒有回應（錯誤、逾時、429）的隔天再讀；頁面不在了或沒有代碼的，7 天後再讀。只讀公開的 NS／NS2 遊戲，即將上市的先讀；每輪最多 120 頁、每頁間隔 1 秒，遇到 429 整輪停，額度用完的下一輪再讀。
-- 存在 master 的 `nintendo_codes`（不公開；`{igdb_id, links: {網址: {codes, checked_at, attempted_at}}}`），發布 gate 用同一份重建，存的內容對不上就整批不發布。代碼只用來比對，比對的結果（台灣日期、商品）照原本的規則檢查。`nintendo_refresh_status.json.nintendo_codes` 記錄到期的連結數、請求數、各結果數，以及公開遊戲裡有代碼的款數。
+- 語言（2026-12-08 起，擁有者：「最後的網是日本 eShop，再多補一個網加上美國 eShop」；例：Hitman: Absolution 的 Switch 版台灣、香港、日本都沒賣）：同一頁這個商品的 `supportedLanguages`（頁面上的「Supported languages」，例：`English`、`British English`、`Latin American Spanish`、`Simplified Chinese`）存在 `languages`（`{代碼: [語言名稱]}`）。商品跟著代碼的硬體對到版本（HAC＝NS、BEE＝NS2）。版本的語言完全沒有其他來源（已核對登錄檔、任天堂台灣、香港 eShop 頁、台灣「對應中文」標示、日本 eShop 都沒有）時，公開成這個版本的語言：`region: north_america`、`source: 任天堂 eShop 美國`、來源是美國商品頁；網站認得每個語言時算完整清單，有不認得的只算列出的語言；IGDB 連的同一版本的幾頁清單不一樣時不用。12-08 以前讀過、有代碼的頁面再讀一次拿語言；商品沒列語言的頁面 7 天後再讀，直到列出來；再讀時頁面不在了，代碼照樣保留。
+- 存在 master 的 `nintendo_codes`（不公開；`{igdb_id, links: {網址: {codes, languages, checked_at, attempted_at}}}`，12-08 以前讀的沒有 `languages`），發布 gate 用同一份重建，存的內容對不上就整批不發布。代碼只用來比對，比對的結果（台灣日期、商品）照原本的規則檢查。`nintendo_refresh_status.json.nintendo_codes` 記錄到期的連結數、請求數、各結果數，以及公開遊戲裡有代碼的款數、美國頁列出語言的款數（`games_with_languages`）。
+- `nintendo_refresh_status.json.nintendo_languages`（2026-12-08 起）：公開的 NS／NS2 版本各有幾個（`version_count`）、幾個沒有語言（`unknown_count`，遊戲頁的「語言待確認」）、各地區的清單給了幾個（`regions`：`taiwan`、`hong_kong`、`japan`、`north_america`，或已核對登錄檔的地區）。某個來源讀不到時，待確認的數字會一下子變多。
 
 ## 主機價格
 
