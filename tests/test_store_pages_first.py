@@ -227,6 +227,43 @@ def test_a_requested_game_is_listed_whatever_its_interest_or_day():
     assert store_page_versions(normalize_game(early, START, END, CHECKED), START, None) == ()
 
 
+class Lookup:
+    """IGDB holding these games: the release query finds the first; game lookups answer by id."""
+    request_count, retry_count = 4, 0
+
+    def __init__(self, found, games):
+        self.found, self.games, self.asked = found, {game["id"]: game for game in games}, []
+
+    def verify_platforms(self):
+        pass
+
+    def query(self, endpoint, query):
+        if endpoint == "popularity_primitives":
+            return []
+        if endpoint == "release_dates/count":
+            return {"count": len(self.found)}
+        if endpoint == "release_dates":
+            return [{"id": index, "game": game["id"], "platform": game["platforms"][0]["id"]}
+                    for index, game in enumerate(self.found, 1)]
+        ids = [int(id_) for id_ in query.split("where id = (")[1].split(")")[0].split(",")]
+        self.asked.append(ids)
+        return [deepcopy(self.games[id_]) for id_ in ids if id_ in self.games]
+
+
+def test_the_requested_games_are_looked_up_whatever_their_days():
+    exterminauts = raw_game(414975, "Exterminauts", exact("2025-02-01", 167), hypes=2, platforms=(167,))
+    api = Lookup([metaphor()], [metaphor(), exterminauts])
+    master, public, status = collect(api, start=START, checked_at=CHECKED, requested_ids=(414975, 346968))
+    # The release query does not find it (its day is before the window); the run looks it up.
+    assert 414975 in api.asked[0] and 346968 in api.asked[0]
+    shown = {row["id"]: row for row in public["games"]}
+    assert shown["igdb:414975"]["earlier_releases"][0]["date"] == "2025-02-01"
+    assert shown["igdb:414975"]["popularity_basis"] == "owner_request"
+    # A requested game IGDB does not have is left out, not a failed run.
+    assert "igdb:346968" not in master["games"] and status["complete"] is True
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+
+
 def test_popscore_admits_a_switch_game_whose_console_page_gives_the_day():
     # Ten NS2 games IGDB dates make the pool; Boltgun 2 has only a month there.
     raw = [raw_game(id_, f"Game {id_}", exact("2026-12-03"), hypes=5) for id_ in range(1, 11)]

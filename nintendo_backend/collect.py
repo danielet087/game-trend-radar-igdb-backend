@@ -71,12 +71,16 @@ class GameLookupError(CollectionError):
         }
 
 
-def lookup_games(client, ids, *, max_recovery_requests=20, retained_candidates=None, checked_at=None):
+def lookup_games(client, ids, *, max_recovery_requests=20, retained_candidates=None, checked_at=None,
+                 optional_ids=()):
     """Recover short HTTP-200 batches without treating missing games as deleted.
 
     Only absent IDs are retried: first in groups of ten, then individually.
     Recovery has one collection-wide request limit, in addition to the client's
     existing rate limit and deadline. Invalid/foreign/duplicate rows stay fatal.
+    optional_ids: games looked up only because they were asked for (requested
+    games, not found by the release query or kept from before): one IGDB no
+    longer has is left out instead of failing the run.
     """
     raw_games, recovery_requests, initial_missing_count, unavailable = [], 0, 0, []
     for offset in range(0, len(ids), 100):
@@ -130,6 +134,8 @@ def lookup_games(client, ids, *, max_recovery_requests=20, retained_candidates=N
             # public identity, invalid row, HTTP error, or exhausted budget fails.
             for id_ in sorted(missing):
                 prior = (retained_candidates or {}).get("igdb:" + str(id_))
+                if prior is None and id_ in optional_ids:
+                    continue  # Asked for, never collected, and not in IGDB.
                 try:
                     validate_retained_candidate(prior, id_, checked_at)
                 except CollectionError:
@@ -205,8 +211,10 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             playstation_client=None, official_description_client=None, nintendo_taiwan_client=None,
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
             nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
-            nintendo_japan_price_client=None, exchange_rate_client=None):
-    """nintendo_page_client: an OfficialDescriptionClient for the matched products'
+            nintendo_japan_price_client=None, exchange_rate_client=None, requested_ids=()):
+    """requested_ids: IGDB games looked up whatever their days (the run passes
+    popularity.REQUESTED_GAMES, the games the owner asked for).
+    nintendo_page_client: an OfficialDescriptionClient for the matched products'
     Hong Kong eShop pages (their languages); sharing its page cache with
     official_description_client lets the descriptions reuse those pages.
     nintendo_japan_client: Nintendo Japan's software search (nintendo_japan).
@@ -227,13 +235,15 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     releases = paginated_releases(client, where, page_size=page_size, max_pages=max_pages)
     game_ids = {row["game"] for row in releases}
     game_ids.update(row["igdb_id"] for row in (previous or {}).get("games", {}).values())
+    optional_ids = set(requested_ids) - game_ids
+    game_ids.update(requested_ids)
     if len(game_ids) > 50000:
         raise CollectionError("candidate_limit_exceeded")
     ids = sorted(game_ids)
     if checked_at is None:
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     raw_games, lookup_report = lookup_games(client, ids,
-        retained_candidates=(previous or {}).get("games"), checked_at=checked_at)
+        retained_candidates=(previous or {}).get("games"), checked_at=checked_at, optional_ids=optional_ids)
     retained_ids = lookup_report["unavailable_ids"]
     # PopScore only widens NS/NS2 admission; if IGDB cannot serve it today the
     # stored values (and every earlier admission) carry the day.
@@ -671,7 +681,8 @@ def main(argv=None):
                                              nintendo_search_client=NintendoTaiwanSearchClient(),
                                              nintendo_code_client=code_client,
                                              nintendo_japan_price_client=NintendoPriceClient(country="JP"),
-                                             exchange_rate_client=ExchangeRateClient())
+                                             exchange_rate_client=ExchangeRateClient(),
+                                             requested_ids=tuple(popularity.REQUESTED_GAMES))
         finally:
             official_descriptions.close()
             product_pages.close()
