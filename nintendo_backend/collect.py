@@ -512,6 +512,9 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     status["description_enrichment"] = enrich_descriptions(
         master, catalog, official_client=official_description_client,
         language_registry=language_registry, release_registry=release_registry, name_registry=name_registry)
+    # Where the published NS/NS2 versions' languages come from, and how many have none.
+    status["nintendo_languages"] = official_store.switch_language_summary(
+        catalog["games"] + catalog.get("undated_games", []))
     # Optional enrichment must never turn old retained evidence into new data.
     for id_ in retained_ids:
         key = "igdb:" + str(id_)

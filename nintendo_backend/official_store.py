@@ -948,6 +948,29 @@ def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at
             "platforms": platforms, "official_name_count": names}
 
 
+def switch_language_summary(catalog_rows):
+    """Where the published NS/NS2 versions' languages come from, for the receipt:
+    per platform, the versions, those without a list (the game page's 「語言待確認」)
+    and those each region's list gives (taiwan, hong_kong, japan, north_america,
+    or a reviewed list's region). The owner, 2026-12-08: how many versions still
+    wait, and a source that stops answering shows as a jump in the waiting ones."""
+    platforms = {code: {"version_count": 0, "unknown_count": 0, "regions": {}} for code in NINTENDO_PLATFORMS}
+    for row in catalog_rows:
+        for code in NINTENDO_PLATFORMS:
+            if not any(platform.get("code") == code for platform in row.get("platforms", [])):
+                continue
+            counts = platforms[code]
+            counts["version_count"] += 1
+            support = (row.get("platform_language_support") or {}).get(code) or {}
+            if support.get("status") in {"confirmed", "partial"}:
+                region = support.get("region") or "unknown"
+                counts["regions"][region] = counts["regions"].get(region, 0) + 1
+            else:
+                counts["unknown_count"] += 1
+    return {"schema_version": 1, "platforms": {code: {**counts, "regions": dict(sorted(counts["regions"].items()))}
+                                               for code, counts in platforms.items()}}
+
+
 def switch_summary(fetched, game_count, matched_count, catalog_rows, checked_at):
     """The Taiwan list's read for the refresh receipt."""
     entries = fetched.get("entries") or []

@@ -92,7 +92,7 @@ def test_a_read_says_whether_the_page_answered():
                       requests.ConnectionError(), Response(text=page(), url="https://www.nintendo.com/us/store/"),
                       Response(text="x" * (C.MAX_BYTES + 1)))
     client = C.NintendoCodeClient(session, sleep=pauses.append)
-    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"]}
+    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {}}
     assert client.read(HELA) == {"status": "missing", "codes": []}
     assert client.read(HELA) == {"status": "missing", "codes": []}
     assert client.read(HELA) == {"status": "unavailable", "codes": None}
@@ -113,8 +113,11 @@ def test_a_rate_limit_stops_the_runs_reads_and_the_budget_ends_them():
     assert budget.read(HELA) == {"status": "budget_exhausted", "codes": None} and budget.request_count == 1
 
 
-def read(status, codes=None):
-    return {"status": status, "codes": codes if codes is not None else ([] if status == "missing" else None)}
+def read(status, codes=None, languages=None):
+    found = {"status": status, "codes": codes if codes is not None else ([] if status == "missing" else None)}
+    if status == "ok":
+        found["languages"] = languages if languages is not None else {code: ["English"] for code in codes}
+    return found
 
 
 def test_a_code_is_kept_while_igdb_links_the_page_and_others_are_read_again():
@@ -123,16 +126,17 @@ def test_a_code_is_kept_while_igdb_links_the_page_and_others_are_read_again():
     assert C.due_links(raw, None, TODAY) == [HELA, other]
     state = C.merge(None, raw, {HELA: read("ok", ["BEEPAA2RA"]), other: read("missing")}, CHECKED)
     assert state == {"igdb_id": 1, "links": {
-        HELA: {"codes": ["BEEPAA2RA"], "checked_at": CHECKED, "attempted_at": CHECKED},
-        other: {"codes": [], "checked_at": CHECKED, "attempted_at": CHECKED}}}
+        HELA: {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": ["English"]}, "checked_at": CHECKED,
+               "attempted_at": CHECKED},
+        other: {"codes": [], "languages": {}, "checked_at": CHECKED, "attempted_at": CHECKED}}}
     assert C.codes(state) == {"AA2RA"} and C.validated_state(raw, state, CHECKED) == state
-    # The code is never read again; a page without one is, after a week.
+    # The code (with its languages) is never read again; a page without one is, after a week.
     assert C.due_links(raw, state, date(2026, 12, 11)) == []
     assert C.due_links(raw, state, date(2026, 12, 12)) == [other]
     # A read without an answer keeps what was known and is repeated the next day.
     later = "2026-12-12T00:30:00Z"
     kept = C.merge(state, raw, {other: read("unavailable")}, later)
-    assert kept["links"][other] == {"codes": [], "checked_at": CHECKED, "attempted_at": later}
+    assert kept["links"][other] == {"codes": [], "languages": {}, "checked_at": CHECKED, "attempted_at": later}
     assert C.due_links(raw, kept, date(2026, 12, 12)) == [] and C.due_links(raw, kept, date(2026, 12, 13)) == [other]
     new = C.merge(None, raw, {HELA: read("rate_limited")}, CHECKED)
     assert new["links"] == {HELA: {"codes": [], "checked_at": None, "attempted_at": CHECKED}}
@@ -165,6 +169,130 @@ def test_a_stored_read_that_does_not_hold_up_is_dropped(forge):
 
 def test_the_summary_counts_reads_and_games_with_codes():
     state = C.merge(None, game(HELA), {HELA: read("ok", ["BEEPAA2RA"])}, CHECKED)
-    assert C.summary(2, [read("ok", ["BEEPAA2RA"]), read("missing")], [state, None], 2) == {
+    bare = C.merge(None, game(HELA, id=2), {HELA: read("ok", ["BEEPAA2RA"], {})}, CHECKED)
+    assert C.summary(2, [read("ok", ["BEEPAA2RA"]), read("missing")], [state, bare, None], 2) == {
         "source": C.SOURCE, "due_count": 2, "request_count": 2, "outcomes": {"ok": 1, "missing": 1},
-        "games_with_codes": 1}
+        "games_with_codes": 2, "games_with_languages": 1}
+
+
+# The US eShop's language names, as its pages list them (Super Mario Odyssey's 「Supported languages」).
+ODYSSEY = ["Japanese", "British English", "French", "German", "Italian", "Spanish", "Dutch", "Russian",
+           "Simplified Chinese", "Latin American Spanish", "Canadian French", "Traditional Chinese", "American English"]
+HITMAN = ["Japanese", "English", "Spanish", "French", "German", "Italian", "Russian", "Polish"]
+
+
+def test_the_pages_own_product_lists_its_languages():
+    products = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA", "supportedLanguages": HITMAN},
+                {"urlKey": "other-switch", "productCode": "HACPAAAAA", "supportedLanguages": ["Korean"]}]
+    assert C.parse_product(page(products), HELA) == {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN}}
+    # No list, an empty one or one that does not hold up: the code alone.
+    for value in (None, [], "English", ["English", 3], ["x" * 61], ["English"] * (C.MAX_LANGUAGES + 1)):
+        product = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA", "supportedLanguages": value}]
+        assert C.parse_product(page(product), HELA) == {"codes": ["BEEPAA2RA"], "languages": {}}
+    # Names once each, as the page gives them.
+    product = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA",
+                "supportedLanguages": [" English ", "English", "French"]}]
+    assert C.parse_product(page(product), HELA)["languages"] == {"BEEPAA2RA": ["English", "French"]}
+    assert C.parse_product("<html></html>", HELA) is None
+    client = C.NintendoCodeClient(Session(Response(text=page(products))), sleep=lambda _: None)
+    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN}}
+
+
+def test_a_page_read_before_languages_were_kept_is_read_once_more_and_keeps_its_code():
+    raw = game(HELA)
+    old = {"igdb_id": 1, "links": {HELA: {"codes": ["BEEPAA2RA"], "checked_at": CHECKED, "attempted_at": CHECKED}}}
+    assert C.validated_state(raw, old, CHECKED) == old and C.due_links(raw, old, TODAY) == [HELA]
+    later, day = "2026-12-08T00:30:00Z", date(2026, 12, 8)
+    # Without an answer it is tried again the next day, the code kept.
+    failed = C.merge(old, raw, {HELA: read("unavailable")}, later)
+    assert failed["links"][HELA] == {**old["links"][HELA], "attempted_at": later}
+    assert C.due_links(raw, failed, day) == [] and C.due_links(raw, failed, date(2026, 12, 9)) == [HELA]
+    # Read: its languages are kept and it is not read again.
+    listed = C.merge(old, raw, {HELA: read("ok", ["BEEPAA2RA"], {"BEEPAA2RA": HITMAN})}, later)
+    assert listed["links"][HELA]["languages"] == {"BEEPAA2RA": HITMAN}
+    assert C.due_links(raw, listed, date(2027, 6, 1)) == []
+    # Gone since: the code stays, and the page is tried again a week later.
+    gone = C.merge(old, raw, {HELA: read("missing")}, later)
+    assert gone["links"][HELA] == {"codes": ["BEEPAA2RA"], "languages": {}, "checked_at": later, "attempted_at": later}
+    assert C.codes(gone) == {"AA2RA"} and C.validated_state(raw, gone, later) == gone
+    assert C.due_links(raw, gone, date(2026, 12, 14)) == [] and C.due_links(raw, gone, date(2026, 12, 15)) == [HELA]
+    # A product that lists no languages yet: read again a week later.
+    unlisted = C.merge(old, raw, {HELA: read("ok", ["BEEPAA2RA"], {})}, later)
+    assert C.due_links(raw, unlisted, date(2026, 12, 14)) == [] and C.due_links(raw, unlisted, date(2026, 12, 15)) == [HELA]
+
+
+@pytest.mark.parametrize("forge", [
+    lambda entry: entry.update(languages={"HACPAAAAA": ["English"]}),
+    lambda entry: entry.update(languages={"BEEPAA2RA": "English"}),
+    lambda entry: entry.update(languages={"BEEPAA2RA": []}),
+    lambda entry: entry.update(languages={"BEEPAA2RA": ["English", "English"]}),
+    lambda entry: entry.update(languages=["English"]),
+    lambda entry: entry.update(languages={}, checked_at=None, codes=[]),
+])
+def test_stored_languages_that_do_not_hold_up_are_dropped(forge):
+    state = C.merge(None, game(HELA), {HELA: read("ok", ["BEEPAA2RA"])}, CHECKED)
+    forge(state["links"][HELA])
+    assert C.validated_state(game(HELA), state, CHECKED) is None
+
+
+def unknown():
+    return {"status": "unknown", "region": None}
+
+
+def links_state(*pages):
+    """A game's reads: (url, codes, {code: names})."""
+    return {"igdb_id": 1, "links": {url: {"codes": codes, "languages": languages, "checked_at": CHECKED,
+                                          "attempted_at": CHECKED} for url, codes, languages in pages}}
+
+
+def test_the_us_eshop_list_is_the_last_source_for_each_version_its_code_names():
+    switch = "https://www.nintendo.com/us/store/products/hitman-absolution-switch/"
+    switch_2 = "https://www.nintendo.com/us/store/products/hitman-absolution-nintendo-switch-2-edition-switch-2/"
+    state = links_state((switch, ["HACPBAAAA"], {"HACPBAAAA": HITMAN}),
+                        (switch_2, ["BEEPBAAAA"], {"BEEPBAAAA": ODYSSEY}))
+    known = {"status": "confirmed", "region": "japan"}
+    languages = {"NS": unknown(), "NS2": known}
+    assert C.apply_languages(languages, state) == ["NS"] and languages["NS2"] is known
+    support = languages["NS"]
+    assert (support["status"], support["region"], support["source"], support["source_url"], support["checked_at"]) == (
+        "confirmed", "north_america", "任天堂 eShop 美國", switch, CHECKED)
+    assert [row["code"] for row in support["supported_languages"]] == ["ja", "en", "es", "fr", "de", "it", "ru", "pl"]
+    assert support["languages"] == {"tchinese": False, "schinese": False, "english": True, "chinese": False}
+    languages = {"NS2": unknown()}
+    assert C.apply_languages(languages, state) == ["NS2"]
+    assert [row["code"] for row in languages["NS2"]["supported_languages"]] == [
+        "ja", "en", "fr", "de", "it", "es", "nl", "ru", "zh-Hans", "es-419", "zh-Hant"]
+    assert languages["NS2"]["languages"] == {"tchinese": True, "schinese": True, "english": True, "chinese": True}
+
+
+def test_a_us_eshop_list_with_a_name_the_site_does_not_know_is_partial():
+    languages = {"NS": unknown()}
+    state = links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["English", "Klingon"]}))
+    assert C.apply_languages(languages, state) == ["NS"]
+    assert (languages["NS"]["status"], languages["NS"]["complete"]) == ("partial", False)
+    assert languages["NS"]["languages"] == {"tchinese": None, "schinese": None, "english": True, "chinese": None}
+    # 「Chinese」 alone: Chinese, its script unknown.
+    languages = {"NS": unknown()}
+    assert C.apply_languages(languages, links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["Chinese", "English"]})))
+    assert languages["NS"]["languages"] == {"tchinese": None, "schinese": None, "english": True, "chinese": True}
+    # No name the site knows: nothing.
+    languages = {"NS": unknown()}
+    assert C.apply_languages(languages, links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["Klingon"]}))) == []
+
+
+def test_pages_that_disagree_or_list_nothing_leave_the_version_unknown():
+    other = "https://www.nintendo.com/us/store/products/hela-deluxe-switch/"
+    languages = {"NS": unknown()}
+    state = links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["English"]}), (other, ["HACPAA2RB"], {"HACPAA2RB": ["French"]}))
+    assert C.apply_languages(languages, state) == [] and languages["NS"] == unknown()
+    # The same list in other words agrees.
+    state = links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["American English", "British English"]}),
+                        (other, ["HACPAA2RB"], {"HACPAA2RB": ["English"]}))
+    assert C.apply_languages(languages, state) == ["NS"] and languages["NS"]["source_url"] == HELA
+    for state in (None, links_state((HELA, ["HACPAA2RA"], {})), {"igdb_id": 1, "links": {HELA: {
+            "codes": ["HACPAA2RA"], "checked_at": CHECKED, "attempted_at": CHECKED}}}):
+        languages = {"NS": unknown()}
+        assert C.apply_languages(languages, state) == [] and languages["NS"] == unknown()
+    # A version the game does not have is left alone.
+    languages = {"NS2": unknown()}
+    assert C.apply_languages(languages, links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["English"]}))) == []
