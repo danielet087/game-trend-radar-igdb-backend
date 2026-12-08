@@ -243,9 +243,15 @@ def follow_store_link(row, public):
     no longer leads to it; the new description may give its own. The
     publisher's rebuild from the refreshed row then finds the same link."""
     if row.get(LINK_FROM_DESCRIPTION) and store_link({**row, "playstation_url": None}) != row.get("playstation_url"):
+        # Without it, the shop is the US store item IGDB links, if any (official_store.us_store_link).
+        fallback = (official_store.us_store_link(row.get("raw"), row.get(official_store.FIELD))
+                    if any(isinstance(item, dict) and item.get("code") == "PS5" for item in row.get("platforms") or [])
+                    else None)
         for each in (row, public):
             each["playstation_url"] = None
             each["platform_urls"] = {code: url for code, url in (each.get("platform_urls") or {}).items() if code != "PS5"}
+            if fallback:
+                each["platform_urls"]["PS5"] = fallback
         del row[LINK_FROM_DESCRIPTION]
     return apply_store_link(row, public)
 

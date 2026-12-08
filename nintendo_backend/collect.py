@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from zoneinfo import ZoneInfo
 
-from .catalog import build_documents, pc_days, validate_retained_candidate
+from .catalog import build_documents, pc_days, store_page_summary, validate_retained_candidate
 from .chinese_names import SteamNameClient, enrich_documents, load_registry
 from .igdb import CollectionError, IGDBClient, paginated_releases
 from . import popularity
@@ -190,6 +190,15 @@ def nintendo_reads(taiwan_client, schedule_client, search_client=None):
                             "entries": searched.get("entries") if searched.get("status") == "ok" else None}}
 
 
+def _code_order(public, raw, today):
+    """A game's turn for its US eShop pages: upcoming games first, the soonest first."""
+    shown = sorted(date.fromisoformat(r["date"]) for r in public["releases"] if r["platform"] in nintendo_japan.PLATFORMS)
+    upcoming = [day for day in shown if day >= today]
+    release = upcoming[0] if upcoming else (shown[-1] if shown else None)
+    return (release is None, not upcoming, abs((release - today).days) if release else 0,
+            -(raw.get("hypes") or 0), raw["id"])
+
+
 def collect(client, *, start: date, previous=None, checked_at=None, page_size=500, max_pages=100,
             name_registry=None, name_client=None, release_registry=None, language_registry=None,
             playstation_client=None, official_description_client=None, nintendo_taiwan_client=None,
@@ -295,27 +304,22 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                                           checked.get(key), checked_at)
             if merged is not None:
                 states[key] = merged
-    code_states, code_report = {}, None
+    code_states, code_report, code_reads, guess_reads = {}, None, [], []
     if nintendo_code_client is not None:
         # The software codes of the US eShop pages IGDB links, for the published
         # NS/NS2 games (nintendo_codes): upcoming games first, the soonest first.
         due = []
         for public in catalog["games"]:
             raw = raw_by_key.get(public["id"])
-            if raw is None or not any(p["code"] in nintendo_japan.PLATFORMS for p in public["platforms"]):
+            versions = [code for code in nintendo_japan.PLATFORMS if any(p["code"] == code for p in public["platforms"])]
+            if raw is None or not versions:
                 continue
             state = master["games"][public["id"]].get(nintendo_codes.FIELD)
             links = nintendo_codes.due_links(raw, state, today)
             if links:
-                shown = sorted(date.fromisoformat(r["date"]) for r in public["releases"]
-                               if r["platform"] in nintendo_japan.PLATFORMS)
-                upcoming = [day for day in shown if day >= today]
-                release = upcoming[0] if upcoming else (shown[-1] if shown else None)
-                order = (release is None, not upcoming, abs((release - today).days) if release else 0,
-                         -(raw.get("hypes") or 0), raw["id"])
-                due.append((order, public["id"], raw, state, links))
-        code_reads = []
-        for _, key, raw, state, links in sorted(due, key=lambda item: item[0]):
+                due.append((_code_order(public, raw, today), public["id"], raw, state, links,
+                            nintendo_codes.guesses(raw, versions)))
+        for _, key, raw, state, links, guessed in sorted(due, key=lambda item: item[0]):
             found = {}
             for url in links:
                 read = nintendo_code_client.read(url)
@@ -323,10 +327,11 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                     break  # Not read this run: still due.
                 found[url] = read
                 code_reads.append(read)
-            merged = nintendo_codes.merge(state, raw, found, checked_at)
+            # The pages guessed from its name stay (read below).
+            merged = nintendo_codes.merge(state, raw, found, checked_at, guessed)
             if merged != state:
                 code_states[key] = merged
-        code_report = (sum(len(item[4]) for item in due), code_reads, nintendo_code_client.request_count)
+        code_report = sum(len(item[4]) for item in due)
 
     def software_codes(key):
         return nintendo_codes.codes(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
@@ -450,6 +455,46 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         switch = ({"status": listing.get("status"), "entries": listing.get("entries")},
                   sum(1 for days in days_by_game.values() if "NS" in days), listed_ns)
         nintendo = (reads, days_by_game, matched, price_read)
+    if nintendo_code_client is not None:
+        # The versions with no Taiwan, Hong Kong or Japan shop after today's reads
+        # (Nintendo Taiwan's and Hong Kong's lists, the Japan eShop), of a game IGDB
+        # links no Nintendo page to: the US eShop pages their names lead to
+        # (nintendo_codes.guesses; the owner, 2026-12-08, Wish Upon A Llama), after
+        # the pages IGDB links, upcoming games first, the soonest first.
+        due = []
+        for public in catalog["games"]:
+            raw = raw_by_key.get(public["id"])
+            versions = [code for code in nintendo_japan.PLATFORMS if any(p["code"] == code for p in public["platforms"])]
+            guessed = nintendo_codes.guesses(raw, versions) if raw is not None else {}
+            if not guessed:
+                continue
+            key, row = public["id"], master["games"][public["id"]]
+            japan = japan_states.get(key, row.get(nintendo_japan.FIELD))
+            shops = {code for code, _ in official_store.nintendo_products(states.get(key, row.get(official_store.FIELD)))}
+            shops |= {code for code in versions if (nintendo_japan.current(japan, code, checked_at)[0] or {}).get("nsuid")}
+            wanted = {url: code for url, code in guessed.items() if code not in shops}
+            # Each version's day on the game page, also one before the calendar.
+            days = {code: next((date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])
+                                if r["platform"] == code), None) for code in versions}
+            state = code_states.get(key, row.get(nintendo_codes.FIELD))
+            links = [url for url in nintendo_codes.due_links(raw, state, today, wanted, days) if url in wanted]
+            if links:
+                due.append((_code_order(public, raw, today), key, raw, state, links, guessed, wanted, days))
+        for _, key, raw, state, links, guessed, wanted, days in sorted(due, key=lambda item: item[0]):
+            found = {}
+            for url in links:
+                read = nintendo_code_client.read(url)
+                if read["status"] == "budget_exhausted":
+                    break  # Not read this run: still due.
+                # Only the game's own version counts (nintendo_codes.accept_guess).
+                found[url] = nintendo_codes.accept_guess(read, raw, wanted[url], days.get(wanted[url]), today)
+                code_reads.append(found[url])
+                guess_reads.append(found[url])
+            merged = nintendo_codes.merge(state, raw, found, checked_at, guessed)
+            if merged != state:
+                code_states[key] = merged
+        code_report = (code_report + sum(len(item[4]) for item in due), code_reads,
+                       nintendo_code_client.request_count, guess_reads)
     if states or japan_states or code_states:
         master, catalog, status = build(states, japan_states, code_states)
     japan_price = None
@@ -505,7 +550,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     if code_report is not None:
         status["nintendo_codes"] = nintendo_codes.summary(
             code_report[0], code_report[1], [master["games"][row["id"]].get(nintendo_codes.FIELD) for row in catalog["games"]],
-            code_report[2])
+            code_report[2], code_report[3])
     status["popscore_fetch"] = popscore_report
     if name_client is not None:
         status["name_enrichment"] = enrich_documents(master, catalog, name_client)
@@ -515,6 +560,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     # Where the published NS/NS2 versions' languages come from, and how many have none.
     status["nintendo_languages"] = official_store.switch_language_summary(
         catalog["games"] + catalog.get("undated_games", []))
+    # How many console versions have no shop page yet, and how many use a US one.
+    status["store_pages"] = store_page_summary(catalog["games"] + catalog.get("undated_games", []), today)
     # Optional enrichment must never turn old retained evidence into new data.
     for id_ in retained_ids:
         key = "igdb:" + str(id_)

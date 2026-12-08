@@ -27,19 +27,34 @@ Nintendo Taiwan, the Hong Kong eShop and the Japan eShop give a version no
 languages, the US eShop's list is the last source (apply_languages). A page read
 before its languages were kept is read once more; one whose product lists none
 is read again after LANGUAGE_RETRY_DAYS. A page that is gone keeps its codes.
+
+The owner (2026-12-08, Wish Upon A Llama, out on consoles the next day with
+only IGDB's page as its shop): a version sold in neither Taiwan, Hong Kong nor
+Japan, for a game IGDB links no Nintendo page to, is looked for on the US eShop
+by name. Its page's address is the name's words and the hardware's
+(<name>-switch, <name>-switch-2; a Switch 2 Edition
+<name>-nintendo-switch-2-edition-switch-2), read like a linked page (guesses).
+Its product must be the game: a full game (a P code) for that hardware, titled
+with one of the game's names, out within a year of the version's day
+(accept_guess). The page found is the version's shop after Hong Kong's and
+Japan's (store_links), and its codes and languages count as a linked page's. It
+is looked for until GUESS_AFTER_DAYS after the version's day: daily from
+NEAR_WINDOW_DAYS before that day, every FAR_INTERVAL_DAYS before then.
 """
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import json
 import re
 import time
+import unicodedata
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import requests
 
+from . import nintendo_japan, nintendo_taiwan
 from .languages import support_entry
 
 FIELD = "nintendo_codes"
@@ -58,6 +73,17 @@ ANSWERS = {"ok", "missing"}
 SOURCE_NAME = "任天堂 eShop 美國"
 # The version a product is for, by its product code's hardware.
 HARDWARE = {"HAC": "NS", "BEE": "NS2"}
+# A version's US eShop page by name: the address's last words for its hardware;
+# a Switch 2 Edition's, for a game on both (guesses).
+GUESS_SUFFIXES = {"NS": ("switch",), "NS2": ("switch-2", "nintendo-switch-2-edition-switch-2")}
+# Looked for until this many days after the version's day, that day included,
+# like a Japan-only day (collect.JAPAN_ONLY_DAYS); daily from NEAR_WINDOW_DAYS
+# before it, every FAR_INTERVAL_DAYS before then or with no day.
+GUESS_AFTER_DAYS = 30
+NEAR_WINDOW_DAYS, FAR_INTERVAL_DAYS = nintendo_japan.NEAR_WINDOW_DAYS, nintendo_japan.FAR_INTERVAL_DAYS
+# A product this far from the version's day (or, with none, this old) is another game.
+GUESS_MAX_DAYS = nintendo_japan.MAX_DAYS_FROM_IGDB
+NINTENDO_DOMAINS = ("nintendo.com", "nintendo.co.jp", "nintendo.com.hk")
 # The US eShop's language names (lower case), as the site's language codes. A
 # list with a name not here is partial: the site cannot name it.
 LANGUAGE_CODES = {
@@ -76,6 +102,8 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 _PATH = re.compile(r"/(?:us/|US/)?store/products/([a-z0-9][a-z0-9-]{0,150})/?|/games/detail/([a-z0-9][a-z0-9-]{0,150})/?")
 _PRODUCT_CODE = re.compile(r"(?:HAC|BEE)P[A-Z0-9]{5}")
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__" type="application/json"[^>]*>(.*?)</script>', re.S)
+_RELEASE_DAY = re.compile(r"(\d{4}-\d{2}-\d{2})(?:T[0-9:.]+(?:Z|[+-]\d{2}:\d{2}))?")
+_MARKS = str.maketrans("", "", "™®©℠")
 
 
 def _stamp(value):
@@ -105,14 +133,57 @@ def store_url(url):
     return STORE_URL.format(match[1] or match[2]) if match else None
 
 
-def links(game):
-    """The US eShop pages IGDB links for the game, in IGDB's order."""
+def links(game, guessed=()):
+    """The US eShop pages IGDB links for the game, in IGDB's order, then the
+    pages guessed from its name (guessed: their URLs)."""
     result = []
     for row in (game or {}).get("websites") or []:
         url = store_url(row.get("url")) if isinstance(row, dict) else None
         if url and url not in result:
             result.append(url)
-    return result[:MAX_LINKS]
+    result = result[:MAX_LINKS]
+    return result + [url for url in guessed if url not in result]
+
+
+def slug(name):
+    """A title's words as the US eShop's addresses give them:
+    "Hela: of Mice & Magic" -> "hela-of-mice-and-magic" (& and, + plus;
+    accents, apostrophes and trademark signs dropped)."""
+    if not isinstance(name, str):
+        return ""
+    text = unicodedata.normalize("NFKD", name.translate(_MARKS)).encode("ascii", "ignore").decode().lower()
+    text = text.replace("&", " and ").replace("+", " plus ").replace("'", "")
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def _nintendo_page(url):
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return any(host == domain or host.endswith("." + domain) for domain in NINTENDO_DOMAINS)
+
+
+def guesses(game, platforms):
+    """{url: platform}: the US eShop pages the game's NS/NS2 versions (of
+    platforms) would have by IGDB's name; none when IGDB links any Nintendo
+    page to the game. A Switch 2 version's page, or its Switch 2 Edition's when
+    the game is on Switch too."""
+    if not isinstance(game, dict) or any(isinstance(row, dict) and _nintendo_page(row.get("url"))
+                                         for row in game.get("websites") or []):
+        return {}
+    words, result = slug(game.get("name")), {}
+    for platform in ("NS", "NS2"):
+        if not words or platform not in platforms:
+            continue
+        suffixes = GUESS_SUFFIXES[platform] if platform == "NS" or "NS" in platforms else GUESS_SUFFIXES[platform][:1]
+        for suffix in suffixes:
+            url = store_url(STORE_URL.format(words + "-" + suffix))
+            if url and url not in result:
+                result[url] = platform
+    return result
+
 
 
 def software_code(product_code):
@@ -142,7 +213,8 @@ def parse_codes(html, url):
 
 def parse_product(html, url):
     """{"codes": the page's own product codes, "languages": {code: the language
-    names its product lists}}, or None when the page has no product data at all."""
+    names its product lists}, "titles": {code: its name}, "days": {code: its
+    release day}}, or None when the page has no product data at all."""
     found = _NEXT_DATA.search(html) if isinstance(html, str) else None
     if not found:
         return None
@@ -155,10 +227,10 @@ def parse_product(html, url):
     state = page.get("initialApolloState") if isinstance(page, dict) else None
     if not isinstance(state, dict):
         return None
-    slug = url.rstrip("/").rsplit("/", 1)[-1]
-    codes, languages = [], {}
+    key = url.rstrip("/").rsplit("/", 1)[-1]
+    codes, languages, titles, days = [], {}, {}, {}
     for value in state.values():
-        if isinstance(value, dict) and value.get("__typename") == "Product" and value.get("urlKey") == slug:
+        if isinstance(value, dict) and value.get("__typename") == "Product" and value.get("urlKey") == key:
             code = value.get("productCode")
             if isinstance(code, str) and _PRODUCT_CODE.fullmatch(code):
                 if code not in codes:
@@ -166,9 +238,23 @@ def parse_product(html, url):
                 names = _names(value.get("supportedLanguages"))
                 if names and code not in languages:
                     languages[code] = names
+                title = value.get("name")
+                if isinstance(title, str) and 0 < len(title.strip()) <= 240 and code not in titles:
+                    titles[code] = " ".join(title.split())
+                if code not in days and (day := _release_day(value.get("releaseDate"))):
+                    days[code] = day
     if len(codes) > MAX_CODES:
         return None
-    return {"codes": sorted(codes), "languages": {code: languages[code] for code in sorted(languages)}}
+    return {"codes": sorted(codes), "languages": {code: languages[code] for code in sorted(languages)},
+            "titles": {code: titles[code] for code in sorted(titles)}, "days": {code: days[code] for code in sorted(days)}}
+
+
+def _release_day(value):
+    match = _RELEASE_DAY.fullmatch(value) if isinstance(value, str) else None
+    try:
+        return date.fromisoformat(match[1]).isoformat() if match else None
+    except ValueError:
+        return None
 
 
 def _valid_entry(entry, now):
@@ -192,29 +278,43 @@ def _valid_entry(entry, now):
     return result
 
 
-def validated_state(game, state, checked_at):
-    """The stored reads for the links IGDB has today, or None."""
+def validated_state(game, state, checked_at, guessed=None):
+    """The stored reads for the links IGDB has today and the pages guessed
+    from the game's name (guessed: {url: platform}; a guessed page's codes are
+    that version's hardware), or None."""
+    guessed = guessed or {}
     now = _stamp(checked_at)
     if (not now or not isinstance(state, dict) or not isinstance(game, dict) or type(game.get("id")) is not int
             or state.get("igdb_id") != game["id"] or not isinstance(state.get("links"), dict)):
         return None
     result = {}
-    for url in links(game):
+    for url in links(game, guessed):
         entry = _valid_entry(state["links"].get(url), now)
+        if entry and url in guessed and any(HARDWARE.get(code[:3]) != guessed[url] for code in entry["codes"]):
+            entry = None
         if entry:
             result[url] = entry
     return {"igdb_id": game["id"], "links": result} if result else None
 
 
-def due_links(game, state, today):
+def due_links(game, state, today, guessed=None, days=None):
     """The game's links to read today: new ones, ones that did not answer
     (the next day), ones without a code (after MISSING_RETRY_DAYS); a page with
     a code once more when it was read before its languages were kept, and
-    again after LANGUAGE_RETRY_DAYS while its product lists none."""
+    again after LANGUAGE_RETRY_DAYS while its product lists none.
+
+    guessed: {url: platform}, the pages guessed for the versions with no
+    other shop; days: {platform: the version's day, or None}. A guessed
+    page is read until GUESS_AFTER_DAYS after its version's day; one without
+    the game daily from NEAR_WINDOW_DAYS before that day, else every
+    FAR_INTERVAL_DAYS."""
+    guessed, days = guessed or {}, days or {}
     entries = (state or {}).get("links") or {}
     due = []
-    for url in links(game):
-        entry = entries.get(url)
+    for url in links(game, guessed):
+        entry, day = entries.get(url), days.get(guessed.get(url))
+        if url in guessed and day is not None and (today - day).days > GUESS_AFTER_DAYS:
+            continue  # A month after the version's day: no longer looked for.
         if not entry:
             due.append(url)
             continue
@@ -228,19 +328,25 @@ def due_links(game, state, today):
             if "languages" not in entry or (not any(entry["languages"].values())
                                             and (today - checked).days >= LANGUAGE_RETRY_DAYS):
                 due.append(url)
+        elif url in guessed:
+            near = day is not None and (day - today).days <= NEAR_WINDOW_DAYS
+            if (today - checked).days >= (1 if near else FAR_INTERVAL_DAYS):
+                due.append(url)
         elif (today - checked).days >= MISSING_RETRY_DAYS:
             due.append(url)
     return due
 
 
-def merge(state, game, reads, checked_at):
-    """The game's next state from this run's reads ({url: read}), for the links IGDB has today."""
+def merge(state, game, reads, checked_at, guessed=()):
+    """The game's next state from this run's reads ({url: read}), for the
+    links IGDB has today and the pages guessed from its name (guessed)."""
     previous = (state or {}).get("links") or {}
     result = {}
-    for url in links(game):
+    for url in links(game, guessed):
         entry, read = deepcopy(previous.get(url)), reads.get(url)
         if read and read["status"] == "missing" and entry and entry["codes"]:
-            # Gone or moved since its code was read: the code stays while IGDB links the page.
+            # Gone or moved since its code was read: the code stays while IGDB links
+            # the page (or the game's name leads to it).
             entry = {**entry, "languages": entry.get("languages") or {}, "checked_at": checked_at,
                      "attempted_at": checked_at}
         elif read and read["status"] in ANSWERS:
@@ -256,6 +362,49 @@ def merge(state, game, reads, checked_at):
 def codes(state):
     """The game's software codes (five characters) from its links."""
     return {software_code(code) for entry in ((state or {}).get("links") or {}).values() for code in entry["codes"]}
+
+
+def accept_guess(read, game, platform, day, today):
+    """A guessed page's read as it counts: its product is the game's version
+    when each of its codes is a full game for the version's hardware, its name
+    (when the page gives one) is one of the game's names (a Switch 2 version's
+    also with 「Nintendo Switch 2 Edition」), and its day (when given) is within
+    GUESS_MAX_DAYS of the version's day (day), or with none not over a year
+    before today. Anything else is a page without the game: missing."""
+    if read.get("status") != "ok":
+        return read
+    hardware = next(prefix for prefix, code in HARDWARE.items() if code == platform)
+    names = nintendo_taiwan.game_keys(game, {})
+    for code in read["codes"]:
+        title, released = (read.get("titles") or {}).get(code), (read.get("days") or {}).get(code)
+        released = date.fromisoformat(released) if released else None
+        if (not code.startswith(hardware)
+                or (title is not None and not nintendo_japan.product_keys({"title": title, "platform": platform}) & names)
+                or (released and day is not None and abs((released - day).days) > GUESS_MAX_DAYS)
+                or (released and day is None and released < today - timedelta(days=GUESS_MAX_DAYS))):
+            return {"status": "missing", "codes": []}
+    return read
+
+
+def store_links(state):
+    """{platform: the first of the game's US eShop pages (IGDB's, then the
+    guessed ones) whose product is that version, by its code's hardware}."""
+    result = {}
+    for url, entry in ((state or {}).get("links") or {}).items():
+        for code in entry["codes"]:
+            if platform := HARDWARE.get(code[:3]):
+                result.setdefault(platform, url)
+    return result
+
+
+def us_store_page(url):
+    """Whether a link is a US eShop product page (www.nintendo.com/us/store/products/…)."""
+    try:
+        parts = urlsplit(url)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return (parts.scheme == "https" and parts.hostname in {"www.nintendo.com", "nintendo.com"}
+            and parts.path.startswith("/us/store/products/"))
 
 
 def _language_codes(names):
@@ -295,12 +444,16 @@ def apply_languages(languages, state):
     return filled
 
 
-def summary(due_count, reads, states, request_count):
-    """Today's reads, the published games with a code, and those whose pages list languages."""
-    outcomes = {}
+def summary(due_count, reads, states, request_count, guess_reads=()):
+    """Today's reads (guess_reads: those of guessed pages, as they counted), the
+    published games with a code, and those whose pages list languages."""
+    outcomes, guess_outcomes = {}, {}
     for read in reads:
         outcomes[read["status"]] = outcomes.get(read["status"], 0) + 1
+    for read in guess_reads:
+        guess_outcomes[read["status"]] = guess_outcomes.get(read["status"], 0) + 1
     return {"source": SOURCE, "due_count": due_count, "request_count": request_count, "outcomes": outcomes,
+            "guess_outcomes": guess_outcomes,
             "games_with_codes": sum(1 for state in states if codes(state)),
             "games_with_languages": sum(1 for state in states if any(
                 any((entry.get("languages") or {}).values()) for entry in ((state or {}).get("links") or {}).values()))}
@@ -344,7 +497,8 @@ class NintendoCodeClient:
             return {"status": "unavailable", "codes": None}
         if not found or not found["codes"]:
             return {"status": "missing", "codes": []}
-        return {"status": "ok", "codes": found["codes"], "languages": found["languages"]}
+        return {"status": "ok", "codes": found["codes"], "languages": found["languages"],
+                "titles": found["titles"], "days": found["days"]}
 
     def close(self):
         if self._owns_session:
