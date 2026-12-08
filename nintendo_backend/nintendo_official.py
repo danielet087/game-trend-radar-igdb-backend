@@ -42,6 +42,9 @@ from .nintendo_schedule import HK_URL, TW_URL, SOURCE_NAMES
 MAX_DAYS_FROM_IGDB = 60
 # The Taiwan pages, in the order their titles come first.
 TAIWAN_SOURCES = (TW_LIST_URL, TW_URL, SEARCH_URL)
+# The Taiwan pages that can say a product has no day yet, in that order: the
+# schedule's 發售日未定, the site search's undecided mark.
+UNDATED_SOURCES = (TW_URL, SEARCH_URL)
 _SLASH_PAIR = re.compile(r"(.+?)\s*[／/]\s*(.+)")
 _HAN = re.compile(r"[㐀-䶿一-鿿]")
 _KANA = re.compile(r"[ぁ-ゖァ-ヺ]")
@@ -126,6 +129,9 @@ def products(sources):
     date (or None) and nsuid (or None). A title-only entry joins the one product
     of that platform with the same title, if there is exactly one. The site
     search's entry gives the product's languages (its title goes with them).
+    taiwan: the first Taiwan page's day; without one, a Taiwan page that lists
+    it without a day (UNDATED_SOURCES, entries marked undecided) as a day not
+    set yet (release_status "undated").
     """
     rows, loose = {}, []
     for url, entries in sources.items():
@@ -152,6 +158,9 @@ def products(sources):
     for row in rows.values():
         taiwan = [(url, entry) for url, entry in row["entries"] if url in TAIWAN_SOURCES and entry.get("date")]
         first = min(taiwan, key=lambda item: (item[1]["date"], TAIWAN_SOURCES.index(item[0]))) if taiwan else None
+        undecided = None if first else min(
+            ((url, entry) for url, entry in row["entries"] if url in UNDATED_SOURCES and entry.get("undecided")),
+            key=lambda item: UNDATED_SOURCES.index(item[0]), default=None)
         days = sorted({entry["date"] for _, entry in row["entries"] if entry.get("date")})
         titles = list(dict.fromkeys(entry["title"] for _, entry in row["entries"]))
         taiwan_titles = sorted(((url, entry) for url, entry in row["entries"] if url in TAIWAN_SOURCES),
@@ -165,7 +174,10 @@ def products(sources):
             "keys": set().union(*(title_keys(title) for title in titles)),
             "taiwan": {"source_url": first[0], "title": first[1]["title"], "date": first[1]["date"],
                        "chinese": any(entry.get("chinese") is True for url, entry in row["entries"] if url == TW_LIST_URL),
-                       "section": first[1].get("section", "schedule")} if first else None,
+                       "section": first[1].get("section", "schedule")} if first
+            else {"source_url": undecided[0], "title": undecided[1]["title"], "date": None, "chinese": False,
+                  "section": undecided[1].get("section", "schedule"), "release_status": "undated"} if undecided
+            else None,
             "languages": {"title": listed["title"], "supported_languages": list(listed["languages"])} if listed else None,
             "days": days, "tw_title": tw_title, "hk_title": hk_title,
             "sources": sorted({url for url, _ in row["entries"]})})
@@ -202,14 +214,18 @@ def by_code(rows, platform, codes, names):
     return None
 
 
-def match(rows, games, codes=None):
-    """Each game's single product per platform: {key: {platform: product}}.
+def match(rows, games, codes=None, secondary=()):
+    """Each game's single product per platform: {key: {platform: product}},
+    each product with how it was matched (matched_by: "code" or "name").
 
     games: {key: (raw, row, {platform: a day, the days to be near (IGDB's,
     Nintendo Japan's), or None})}; codes: {key: the game's software codes}.
     A code finds the product first; else names, where products far from those
     days drop out first and ambiguity among the rest, on either side, matches
     nothing. A product claimed by code goes only to a game claiming it by code.
+    secondary: the games not on the list whose pages are looked for (the
+    owner, 2026-12-07): a product a listed game claims is not theirs, so the
+    listed games keep the products they would match without them.
     """
     claims = {}
     for key, (raw, row, days) in games.items():
@@ -233,10 +249,45 @@ def match(rows, games, codes=None):
             claims.setdefault(id(product), []).append((False, True, key, platform, product))
     result = {}
     for claimed in claims.values():
+        claimed = [claim for claim in claimed if claim[2] not in secondary] or claimed
         pool = [claim for claim in claimed if claim[0]] or claimed
         if len(pool) > 1:
             pool = [claim for claim in pool if claim[1]]
         if len(pool) == 1:
-            _, _, key, platform, product = pool[0]
-            result.setdefault(key, {})[platform] = product
+            coded, _, key, platform, product = pool[0]
+            result.setdefault(key, {})[platform] = {**product, "matched_by": "code" if coded else "name"}
     return result
+
+
+def follow(rows, matched, bound):
+    """Today's product for each version, following the one already bound to it
+    (the owner, 2026-12-07: once matched, a product is followed and not changed
+    because a day's match changed): its own row when a page lists it today;
+    when none does, no product (the stored one stays, merge_nintendo). A code
+    match to another product replaces a binding by name or from before
+    bindings kept their basis; a product another game claims today by code
+    is not followed.
+
+    matched: match(); bound: {key: {platform: the stored product}}.
+    """
+    listed = {(row["platform"], row["nsuid"]): row for row in rows if row["nsuid"]}
+    coded = {(platform, product["nsuid"]): key for key, found in matched.items()
+             for platform, product in found.items() if product["matched_by"] == "code" and product["nsuid"]}
+    result = {key: dict(found) for key, found in matched.items()}
+    for key, platforms in bound.items():
+        for platform, product in platforms.items():
+            today = result.get(key, {}).get(platform)
+            if today is not None and today["nsuid"] == product["nsuid"]:
+                if product.get("matched_by") == "code":
+                    result[key][platform] = {**today, "matched_by": "code"}  # Once by code, always by code.
+                continue
+            if today is not None and today["matched_by"] == "code" and product.get("matched_by") != "code":
+                continue  # The software code corrects a match by name.
+            if coded.get((platform, product["nsuid"]), key) != key:
+                continue  # Another game's software code.
+            own = listed.get((platform, product["nsuid"]))
+            if own is not None:
+                result.setdefault(key, {})[platform] = {**own, "matched_by": product.get("matched_by")}
+            else:
+                result.get(key, {}).pop(platform, None)
+    return {key: found for key, found in result.items() if found}

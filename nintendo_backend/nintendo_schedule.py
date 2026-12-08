@@ -126,7 +126,10 @@ def parse_schedule(html):
         if not title or len(title) > 240:
             continue
         publisher = " ".join(entry["publisher"].split()).strip("[] ")
+        # The page lists this month onward: an entry without a day sits under
+        # 發售日未定 (a month, a year, or nothing at all).
         result.append({"platform": entry["platform"], "title": title, "date": entry["date"],
+                       "undecided": entry["date"] is None,
                        "publisher": publisher[:240], "nsuid": entry["nsuid"],
                        "formats": " ".join(entry["formats"].split())[:120]})
     return result if result else None

@@ -15,6 +15,7 @@ from .profile import game_profile, stored_raw
 from .official_descriptions import candidates as description_candidates
 from .igdb import CollectionError
 from . import popularity
+from .popularity import REQUESTED_GAMES
 from .languages import platform_editions, platform_language_support
 from .taiwan_releases import official_releases
 from . import nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_official, official_store
@@ -52,6 +53,36 @@ def calendar_region_rank(record):
     if record["region"] == "hong_kong" and record["source"] == "official_registry":
         return -1
     return {"taiwan": -2, "asia": 0, "worldwide": 1, "japan": 2, "china": 3, "korea": 4}.get(record["region"], 5)
+
+
+def _cancelled(record):
+    return str(record.get("status") or "").lower().startswith(("cancel", "rumor"))
+
+
+def igdb_record(records, code):
+    """IGDB's record of a version's day as the calendar picks it: among its exact
+    days (not cancelled or rumored), the most relevant region's
+    (calendar_region_rank), when that region gives a single day; else None
+    (no exact day, or equally relevant records that conflict and need review).
+    Region priority, including a more relevant known date outside the window,
+    prevents incorrectly replacing an earlier Asia date with a later US date."""
+    exact = [record for record in records if record.get("platform") == code and record.get("precision") == "day"
+             and record.get("date") and not _cancelled(record)]
+    if not exact:
+        return None
+    best_rank = min(calendar_region_rank(record) for record in exact)
+    best = [record for record in exact if calendar_region_rank(record) == best_rank]
+    if len({record["date"] for record in best}) != 1:
+        return None
+    return sorted(best, key=lambda record: (record["region"], record.get("id") or 0))[0]
+
+
+def released_before(records, code, first_day):
+    """Whether IGDB says a version came out before first_day: every day or
+    period it gives for the version (not cancelled or rumored) ends before it."""
+    ends = [record["range_end"] for record in records
+            if record.get("platform") == code and record.get("range_end") and not _cancelled(record)]
+    return bool(ends) and max(date.fromisoformat(day) for day in ends) < first_day
 
 
 def reference(value, field="name"):
@@ -277,25 +308,24 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     possible = [r for r in releases if (not r["range_start"] or not r["range_end"] or
                 (date.fromisoformat(r["range_start"]) < end and date.fromisoformat(r["range_end"]) >= start))]
     calendar_releases, selected_records = [], {}
+    # A game the owner asked for is listed whatever its day (REQUESTED_GAMES):
+    # a day after the window goes on the calendar too. A day before the
+    # calendar's first one is an earlier release (below), for every game.
+    requested = game["id"] in REQUESTED_GAMES
+
+    def on_calendar(day):
+        day = date.fromisoformat(day)
+        return min(start, PUBLIC_HISTORY_START) <= day and (day < end or requested)
     # Each platform's day as the calendar would show it, inside the window or
     # not: one from before it is published as an earlier release (below).
     chosen = {}
-    # Region priority, including a more relevant known date outside the window,
-    # prevents incorrectly replacing an earlier Asia date with a later US date.
     for code in ("NS", "NS2", "PS5"):
-        exact = [r for r in releases if r["platform"] == code and r["precision"] == "day"
-                 and not str(r["status"] or "").lower().startswith(("cancel", "rumor"))]
-        if not exact:
+        selected = igdb_record(releases, code)
+        if selected is None:
             continue
-        best_rank = min(calendar_region_rank(r) for r in exact)
-        best = [r for r in exact if calendar_region_rank(r) == best_rank]
-        dates = {r["date"] for r in best}
-        if len(dates) != 1:
-            continue  # Conflicting equally relevant records require review.
-        selected = sorted(best, key=lambda row: (row["region"], row.get("id") or 0))[0]
         selected_records[code] = selected
         chosen[code] = {key: selected[key] for key in RELEASE_FIELDS}
-        if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(selected["date"]) < end:
+        if on_calendar(selected["date"]):
             calendar_releases.append(chosen[code])
     # Nintendo Japan's day comes before IGDB's while Taiwan's is unknown (nintendo_japan).
     tracked_codes = tuple(row["code"] for row in tracked)
@@ -308,7 +338,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
             japan_row = nintendo_japan.japan_release(product, confirmed, selected_records.get(code), code)
             chosen[code] = japan_row
             calendar_releases = [release for release in calendar_releases if release["platform"] != code]
-            if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(japan_row["date"]) < end:
+            if on_calendar(japan_row["date"]):
                 calendar_releases.append(japan_row)
     store = official_store.validated_state(
         game, (previous or {}).get(official_store.FIELD) if store_state is _FROM_PREVIOUS else store_state, checked_at,
@@ -324,14 +354,23 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
             # The Taiwan store's day comes first, inside or outside the window.
             chosen[code] = taiwan
             calendar_releases = [row for row in calendar_releases if row["platform"] != code]
-            if min(start, PUBLIC_HISTORY_START) <= date.fromisoformat(taiwan["date"]) < end:
+            if on_calendar(taiwan["date"]):
                 calendar_releases.append(taiwan)
-    # The Taiwan PlayStation Store lists the PS5 version without a day (2026-12-06,
-    # the owner: 「PS商店頁 沒寫日期 那就是日期未定」): no day, not IGDB's.
-    undated = official_store.undated_release(store_evidence, confirmed_at) if "PS5" in tracked_codes else None
-    if undated:
-        chosen.pop("PS5", None)
-        calendar_releases = [row for row in calendar_releases if row["platform"] != "PS5"]
+    # A version its Taiwan store page lists without a day has none, not IGDB's:
+    # PS5 on the Taiwan PlayStation Store (2026-12-06, the owner: 「PS商店頁 沒寫
+    # 日期 那就是日期未定」); NS/NS2 under Nintendo Taiwan's 發售日未定 or marked
+    # undecided by its search, unless Nintendo Japan gives the day (2026-12-07:
+    # 「如果有主機頁 但主機頁沒有 公布日期 就表示日期未定」).
+    undated_releases = []
+    for code, evidence, confirmed in (("NS", switch_evidence, switch_confirmed_at),
+                                      ("NS2", switch2_evidence, switch2_confirmed_at),
+                                      ("PS5", store_evidence, confirmed_at)):
+        mark = official_store.undated_release(evidence, confirmed, code) if code in tracked_codes else None
+        if not mark or (code in nintendo_japan.PLATFORMS and nintendo_japan.current(japan, code, checked_at)[0]):
+            continue
+        chosen.pop(code, None)
+        calendar_releases = [row for row in calendar_releases if row["platform"] != code]
+        undated_releases.append(mark)
     calendar_releases.sort(key=lambda row: ("NS", "NS2", "PS5").index(row["platform"]))
     # A version out before the calendar's first day: the game page says when it
     # came out, not 「日期未收錄」 (the owner, 2026-12-05, Coral Island's PS5 version,
@@ -347,9 +386,9 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         reasons.append("cancelled_or_rumored")
     if screening["status"] != "screened":
         reasons.append("content_" + screening["status"])
-    if popularity != "qualified":
+    if popularity != "qualified" and not requested:
         reasons.append("hypes_" + popularity)
-    if not calendar_releases:
+    if not calendar_releases and not (requested and earlier_releases):
         reasons.append("no_exact_release_in_window")
     url = safe_url(game.get("url"), ["igdb.com"])
     cover = game.get("cover") or {}
@@ -427,7 +466,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               "platform_data_complete": platform_complete,
               "exclusivity": {"status": exclusive_status, "platform": exclusive_platform, "source": "IGDB", "url": url},
               "releases": calendar_releases, "earlier_releases": earlier_releases,
-              "undated_releases": [undated] if undated else [],
+              "undated_releases": undated_releases,
               "release_records": releases, "cover_image": cover_url, "url": url,
               "websites": websites, "nintendo_url": nintendo_urls[0] if nintendo_urls else None,
               "playstation_url": playstation_urls[0] if playstation_urls else None,
@@ -495,6 +534,89 @@ def store_page_summary(rows, today):
                   else nintendo_codes.us_store_page(link)):
                 counts["us_store_count"] += 1
     return {"schema_version": 1, "platforms": platforms}
+
+
+# The reasons a game off the list can still be listed by its console pages'
+# days: no exact IGDB day in the window and, for an NS/NS2 game whose PopScore
+# is at the bar (popscore_at_bar), the interest reasons.
+STORE_PAGE_REASONS = {"no_exact_release_in_window", "hypes_observe", "hypes_below_threshold", "hypes_unknown"}
+
+
+def popscore_at_bar(row, cuts):
+    """Whether an NS/NS2 game's PopScore reaches the bar of the games IGDB dates
+    (popularity.admit's cuts), or PopScore admitted it before."""
+    own = row.get("popscore") if isinstance(row.get("popscore"), dict) else {}
+    cuts = cuts if isinstance(cuts, dict) else {}
+    return bool(row.get("popscore_admitted_at")) or any(
+        isinstance(own.get(name), (int, float)) and own[name] > 0 and isinstance(cuts.get(name), (int, float))
+        and own[name] >= cuts[name] for name in popularity.TYPES.values())
+
+
+def store_page_versions(row, start, cuts):
+    """The versions of a game off the list whose console pages are looked for
+    (the owner, 2026-12-07: 「主機清單收不收這款 應該要看主機頁 如果沒有再參考
+    IGDB」), as platform codes, or (): a game that meets every condition but the
+    day (a standalone game, not cancelled, screened; hypes, or for NS/NS2 a
+    PopScore at the bar) and has no exact IGDB day in the window; not a version
+    IGDB says came out before the window. Every version of a game the owner
+    asked for (REQUESTED_GAMES), whatever its day."""
+    reasons = set(row.get("eligibility_reasons") or [])
+    codes = tuple(platform["code"] for platform in row.get("platforms") or [] if platform.get("code") in ("NS", "NS2", "PS5"))
+    if row.get("calendar_eligible") or not codes or reasons - STORE_PAGE_REASONS:
+        return ()
+    if row.get("igdb_id") in REQUESTED_GAMES:
+        return codes
+    if "no_exact_release_in_window" not in reasons:
+        return ()
+    if any(reason.startswith("hypes_") for reason in reasons) and not (
+            any(code in ("NS", "NS2") for code in codes) and popscore_at_bar(row, cuts)):
+        return ()
+    first = min(start, PUBLIC_HISTORY_START)
+    return tuple(code for code in codes if not released_before(row.get("release_records") or [], code, first))
+
+
+def store_candidate_summary(rows, previous_rows, candidate_count, checked, start, end):
+    """The console pages looked for off the list, for the receipt (the owner,
+    2026-12-07): the games looked for (candidate_count) and this run's lookups
+    for them (checked); the listed games IGDB alone would not list, whose console
+    pages give their days (new: not listed before this run), with how each
+    NS/NS2 product of Nintendo Taiwan's day was matched; of those, the ones
+    matched by name, not by software code (listed_by_name, for the coming talk
+    on the 60-day rule); the games with a version whose console page gives no
+    day (日期未定) and where they show (shown: list, steam_page, none); and the
+    games the owner asked for (REQUESTED_GAMES) with their reasons."""
+    first = min(start, PUBLIC_HISTORY_START)
+
+    def shown(row):
+        return "list" if row.get("calendar_eligible") else "steam_page" if undated_with_steam(row) else "none"
+
+    listed, by_name, undated, requested = [], [], [], []
+    for key, row in sorted(rows.items(), key=lambda item: item[1].get("igdb_id") or 0):
+        name = row.get("display_name") or row.get("name_en")
+        codes = [platform.get("code") for platform in row.get("platforms") or []]
+        records = row.get("release_records") or []
+        if (row.get("calendar_eligible") and row.get("igdb_id") not in REQUESTED_GAMES
+                and not any((record := igdb_record(records, code)) and first <= date.fromisoformat(record["date"]) < end
+                            for code in codes)):
+            versions = {}
+            for release in row.get("releases") or []:
+                entry = {"date": release["date"], "source": release.get("region")}
+                product = (((row.get(official_store.FIELD) or {}).get(release["platform"]) or {}).get("product") or {})
+                if release["platform"] in ("NS", "NS2") and release.get("region") == "taiwan" and product.get("matched_by"):
+                    entry["matched_by"] = product["matched_by"]
+                versions[release["platform"]] = entry
+            listed.append({"id": key, "name": name, "new": ((previous_rows or {}).get(key) or {}).get("calendar_eligible") is not True,
+                           "platforms": versions})
+            if any(entry.get("matched_by") == "name" for entry in versions.values()):
+                by_name.append(key)
+        if row.get("undated_releases"):
+            undated.append({"id": key, "name": name, "platforms": [mark["platform"] for mark in row["undated_releases"]],
+                            "shown": shown(row)})
+        if row.get("igdb_id") in REQUESTED_GAMES:
+            requested.append({"id": key, "name": name, "shown": shown(row),
+                              "reasons": list(row.get("eligibility_reasons") or [])})
+    return {"schema_version": 1, "candidate_count": candidate_count, "checked": dict(sorted(checked.items())),
+            "listed": listed, "listed_by_name": by_name, "undated": undated, "requested": requested}
 
 
 _STEAM_APP = re.compile(r"^https://store\.steampowered\.com/app/([1-9][0-9]*)(?:/[^/?#]*)?/?$")
@@ -647,7 +769,8 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
             (public if row["calendar_eligible"] else undated_public).append(
                 {key: deepcopy(value) for key, value in row.items()
                  if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
-    public.sort(key=lambda row: (min(r["date"] for r in row["releases"]), row["id"]))
+    # A requested game may have only a day from before the calendar (REQUESTED_GAMES).
+    public.sort(key=lambda row: (min(r["date"] for r in row["releases"] or row["earlier_releases"]), row["id"]))
     undated_public.sort(key=lambda row: row["id"])
     counts = {status: sum(row["popularity_status"] == status for row in games.values())
               for status in ("qualified", "observe", "below_threshold", "unknown")}

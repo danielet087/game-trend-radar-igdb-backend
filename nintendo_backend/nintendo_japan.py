@@ -23,8 +23,10 @@ Edition). The product's own code is kept: Nintendo Taiwan's products are
 matched by it too (nintendo_official). No redirects or retries; a rate limit
 stops the run's requests.
 
-A day is used while it is current: confirmed within MAX_AGE, or confirmed on
-or after the day itself. Taiwan's official day still comes first (catalog).
+A product found stands until a lookup answers without it (merge), however
+long lookups go unanswered (the owner, 2026-12-07: 「有主機頁之後一直追主機頁」;
+before 2026-12-08 a day lapsed after 14 days). Taiwan's official day still
+comes first (catalog).
 
 A version sold in neither Taiwan nor Hong Kong has Nintendo Japan's eShop as its
 shop (catalog); its price there, in yen, is kept with the product (merge_price,
@@ -64,7 +66,6 @@ MAX_REQUESTS = 150
 TIMEOUT_SECONDS = 10
 MAX_BYTES = 2_000_000
 PAUSE_SECONDS = 0.5
-MAX_AGE = timedelta(days=14)
 FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
 # Among a version's Japan products with different days, only those this close
 # to IGDB's day count; and none from more than a year before the check.
@@ -436,12 +437,12 @@ def merge(state, game, read, checked_at, tracked=PLATFORMS):
 
 
 def current(state, platform, checked_at):
-    """(product, confirmation time) while the day is current, else (None, None)."""
+    """(product, confirmation time) for the version's product, else (None, None)."""
     entry, now = (state or {}).get(platform) or {}, _stamp(checked_at)
     confirmed = _stamp(entry.get("confirmed_at"))
-    if not entry.get("product") or not confirmed or not now:
+    if not entry.get("product") or not confirmed or not now or confirmed > now:
         return None, None
-    return (entry["product"], entry["confirmed_at"]) if _final(entry) or now - confirmed <= MAX_AGE else (None, None)
+    return entry["product"], entry["confirmed_at"]
 
 
 def shop_nsuid(url):

@@ -179,9 +179,10 @@ def test_the_taiwan_switch_day_comes_before_igdb_and_leaves_switch_2_alone():
     assert ns["official_source_name"] == "任天堂台灣官網" and ns["official_release_time_utc"] is None
     assert ns["source_date"] == "2026-12-10" and ns["official_product_id"] is None
     assert (ns2["platform"], ns2["date"], ns2["source"]) == ("NS2", "2026-12-10", "IGDB")
-    # Stale (14 days unconfirmed before release) gives IGDB's day back.
+    # Weeks unconfirmed before release (the pages could not be read): the Taiwan day
+    # still stands (2026-12-07: 「有主機頁之後一直追主機頁」).
     old = "2026-11-01T00:30:00Z"
-    assert normalize_game(raw_game(), START, END, CHECKED, store_state=state(confirmed=old))["releases"][0]["source"] == "IGDB"
+    assert normalize_game(raw_game(), START, END, CHECKED, store_state=state(confirmed=old))["releases"][0]["source"] == "official_registry"
     # A game without the Switch version keeps no Switch state.
     switch2 = raw_game(platforms=[{"id": 508}], release_dates=raw_game()["release_dates"][1:])
     assert "official_store" not in normalize_game(switch2, START, END, CHECKED, store_state=state())
@@ -229,10 +230,13 @@ def test_collect_reads_the_list_once_and_publishes_the_taiwan_switch_day():
     summary = status["nintendo_taiwan"]
     assert (summary["status"], summary["entry_count"], summary["switch_game_count"], summary["matched_count"],
             summary["adopted_date_count"]) == ("ok", 1, 1, 1, 1)
-    # The next day without the list keeps it; a list without the game drops it.
+    # The next day without the list keeps it; so does the list with the same eShop
+    # product under another title (the product is followed, 2026-12-07); a list
+    # without the product drops it.
     later = "2026-11-21T00:30:00Z"
     for result, source in (({"status": "unavailable", "entries": None}, "official_registry"),
-                           ({"status": "ok", "entries": [entry("Another game")]}, "IGDB")):
+                           ({"status": "ok", "entries": [entry("Another title")]}, "official_registry"),
+                           ({"status": "ok", "entries": [entry("Another game", nsuid="70010000999999")]}, "IGDB")):
         api = API([{"count": 1}, [{"id": 1, "game": 236665, "platform": 130}], {"count": 1}, [raw_game()]])
         _, next_public, _ = collect(api, start=date(2026, 11, 21), checked_at=later, previous=master,
                                     nintendo_taiwan_client=ListClient(result))

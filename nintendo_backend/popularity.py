@@ -7,7 +7,9 @@ additions are in the top 20% of NS/NS2 games with an exact release day from
 90 days ago to a year ahead (the 2026-11-19 trial: 15 upcoming NS/NS2 games
 by hypes, 53 with this rule). PopScore values are shares of IGDB activity
 recalculated daily, so the bar is a rank within that pool, not a number, and
-an admitted game stays admitted. PS5-only games keep the hypes rule.
+an admitted game stays admitted. A game IGDB gives no exact NS/NS2 day but
+whose console page puts one on the calendar (store_dated) is ranked against the
+same pool (the owner, 2026-12-07). PS5-only games keep the hypes rule.
 """
 from __future__ import annotations
 
@@ -22,6 +24,14 @@ POOL_BACK_DAYS = 90
 SWITCH_PLATFORMS = {130: "NS", 508: "NS2"}
 PAGE_IDS = 100  # two types per game stay well under IGDB's 500-row page
 POOL_EXCLUSIONS = {"not_standalone_game", "cancelled_or_rumored", "no_tracked_native_platform"}
+# Games the owner asked to list whatever their interest or day (2026-12-07): the
+# console versions of games only Twitch brought in, and Exterminauts' PS5 version
+# (its Steam version is not sold in Taiwan). catalog.normalize_game leaves out
+# their interest reasons and puts their days after the window on the calendar.
+REQUESTED_GAMES = {346968: "Bakudo", 404342: "Bombanana!", 371097: "Hazard Levels",
+                   369448: "Re:Burn The Bonfire of Taiwan", 415005: "The Witcher 3: Wild Hunt Remastered",
+                   399887: "Warota: I Live Next to The Demon King's Castle LOL", 398388: "Witch the Showdown",
+                   414975: "Exterminauts"}
 
 
 def _platform_id(value):
@@ -91,6 +101,15 @@ def pool_member(row: dict, start: date, end: date) -> bool:
                for record in row.get("release_records") or [])
 
 
+def store_dated(row: dict) -> bool:
+    """Whether an NS/NS2 version is on the calendar by its console page's day
+    (Nintendo Taiwan's, or Nintendo Japan's) rather than IGDB's. Such a game is
+    admitted by PopScore at the pool's bar too, though IGDB gives it no exact
+    day (the owner, 2026-12-07)."""
+    return any(isinstance(release, dict) and release.get("platform") in SWITCH_PLATFORMS.values()
+               and release.get("source") == "official_registry" for release in row.get("releases") or [])
+
+
 def top_percent(rank: int, size: int) -> int:
     """A rank as "top X%", rounded: the last game over the bar shows 20, not 21."""
     return max(1, math.floor(100 * rank / size + 0.5))
@@ -133,8 +152,9 @@ def admit(rows: dict[str, dict], values: dict[int, dict] | None, *, start: date,
             continue
         own = values.get(row["igdb_id"])
         switch = any(platform.get("code") in SWITCH_PLATFORMS.values() for platform in row.get("platforms") or [])
+        ranked_here = row["igdb_id"] in pool_ids or store_dated(row)
         top = None
-        if own and row["igdb_id"] in pool_ids:
+        if own and ranked_here:
             # "Top X%" for display: the better of the two ranks within the pool.
             tops = [top_percent(sum(other > own[name] for other in ranked[name]) + 1, len(pool))
                     for name in TYPES.values() if own.get(name, 0.0) > 0]
@@ -143,7 +163,7 @@ def admit(rows: dict[str, dict], values: dict[int, dict] | None, *, start: date,
                            if switch and own else None)
         prior = previous_rows.get(key) if isinstance(previous_rows.get(key), dict) else {}
         since = prior.get("popscore_admitted_at") if isinstance(prior.get("popscore_admitted_at"), str) else None
-        qualifies = (switch and row["igdb_id"] in pool_ids and own is not None
+        qualifies = (switch and ranked_here and own is not None
                      and any(own.get(name, 0.0) > 0 and own[name] >= cuts[name] for name in TYPES.values()))
         if row.get("popularity_status") == "qualified":
             row["popularity_basis"] = "hypes"
@@ -154,6 +174,10 @@ def admit(rows: dict[str, dict], values: dict[int, dict] | None, *, start: date,
             row["popscore_admitted_at"] = since or checked_at
             row["eligibility_reasons"] = [reason for reason in row["eligibility_reasons"] if not reason.startswith("hypes_")]
             row["calendar_eligible"] = not row["eligibility_reasons"]
+        elif row["igdb_id"] in REQUESTED_GAMES:
+            # Listed at the owner's request: it has no interest reasons (normalize_game).
+            row["popularity_basis"] = "owner_request"
+            row["popscore_admitted_at"] = since
         else:
             row["popularity_basis"] = None
             row["popscore_admitted_at"] = since

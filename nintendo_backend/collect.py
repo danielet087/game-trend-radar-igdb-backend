@@ -10,13 +10,14 @@ from pathlib import Path
 import tempfile
 from zoneinfo import ZoneInfo
 
-from .catalog import build_documents, pc_days, store_page_summary, validate_retained_candidate
+from .catalog import (build_documents, igdb_record, pc_days, store_candidate_summary, store_page_summary,
+                      store_page_versions, validate_retained_candidate)
 from .chinese_names import SteamNameClient, enrich_documents, load_registry
 from .igdb import CollectionError, IGDBClient, paginated_releases
 from . import popularity
 from .languages import load_combined_registry as load_language_registry
 from .taiwan_releases import load_combined_registry as load_release_registry
-from .playstation import PlayStationStoreClient
+from .playstation import PlayStationStoreClient, taiwan_store_urls
 from . import exchange_rates, nintendo_codes, nintendo_japan, nintendo_official, official_store
 from .exchange_rates import ExchangeRateClient
 from .nintendo_codes import NintendoCodeClient
@@ -261,21 +262,50 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     # Taiwan store checks; this run's answers go into the documents built again below.
     today = datetime.fromisoformat(checked_at.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Taipei")).date()
     raw_by_key = {"igdb:" + str(row["id"]): row for row in raw_games}
+    # The games whose console pages are looked for, each with the versions looked
+    # for and its turn: the listed games first (0); then those whose versions
+    # their stores all list without a day, shown on their Steam pages
+    # (undated_games, 1): the store's day, once it gives one, puts them back on
+    # the calendar; then the games off the list that meet every condition but an
+    # exact IGDB day in the window, the most hyped first (store_page_versions, 2;
+    # the owner, 2026-12-07: 「主機清單收不收這款 應該要看主機頁 如果沒有再參考IGDB」).
+    tracked = [(public, tuple(p["code"] for p in public["platforms"]), turn)
+               for turn, rows in enumerate((catalog["games"], catalog.get("undated_games", []))) for public in rows]
+    cuts = ((master.get("source") or {}).get("popscore") or {}).get("cuts")
+    seen = {public["id"] for public, _, _ in tracked}
+    for key, row in sorted(master["games"].items(), key=lambda item: (-(item[1].get("hypes") or 0), item[1]["igdb_id"])):
+        if key not in seen and key in raw_by_key and (versions := store_page_versions(row, start, cuts)):
+            tracked.append((row, versions, 2))
+    candidate_keys = {public["id"] for public, _, turn in tracked if turn == 2}
+    candidate_checks = {"playstation": 0, "nintendo_japan": 0, "us_eshop": 0, "nintendo_lists": 0}
+
+    def igdb_days(public, codes, turn):
+        """IGDB's own day for each version on the calendar (also when it shows the
+        Taiwan or Japan one), or None; for a game off the list, the day IGDB gives
+        outside the window. The listed games' matches stay as they were."""
+        result = {}
+        for code in codes:
+            release = next((r for r in public["releases"] if r["platform"] == code), None)
+            official = release and release["source"] == "official_registry" and release.get("source_date")
+            record = None if release or not turn else igdb_record(
+                master["games"][public["id"]].get("release_records") or [], code)
+            day = (release["source_date"] if official else release["date"]) if release else record and record["date"]
+            result[code] = date.fromisoformat(day) if day else None
+        return result
     # The last day each game's prices are read: all its versions together.
-    # A game whose console versions its stores all list without a day is checked too
-    # (undated_games): the store's day, once it gives one, puts it back on the calendar.
-    store_games = catalog["games"] + catalog.get("undated_games", [])
     price_until = {public["id"]: official_store.price_until(
         [date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])],
-        pc_days(raw_by_key.get(public["id"]))) for public in store_games}
+        pc_days(raw_by_key.get(public["id"]))) for public, _, _ in tracked}
     states, checked, due_games, switch, nintendo, language_read = {}, {}, [], None, None, None
     if playstation_client is not None:
-        # The Taiwan PlayStation Store, for the published PS5 games that are due.
+        # The Taiwan PlayStation Store, for the PS5 games that are due.
         due = []
-        for public in store_games:
-            if not any(p["code"] == "PS5" for p in public["platforms"]):
+        for public, versions, turn in tracked:
+            if "PS5" not in versions:
                 continue
             row, raw = master["games"][public["id"]], raw_by_key.get(public["id"])
+            if turn == 2 and not taiwan_store_urls(raw):
+                continue  # No store item to read for it.
             # The PS5 day, also one before the calendar (Coral Island: 2023-11-14).
             release = next((date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])
                             if r["platform"] == "PS5"), None)
@@ -292,7 +322,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                     release = min((date.fromisoformat(r["date"]) for r in public["releases"]), default=None)
                 upcoming = release is not None and release >= today
                 distance = abs((release - today).days) if release else 0
-                due.append(((release is None, not upcoming, distance, bool(last), last,
+                # The games off the list after the listed ones, the most hyped first.
+                due.append(((turn == 2, release is None, not upcoming, distance, bool(last), last,
                              -(raw.get("hypes") or 0), raw["id"]), raw))
         due_games = [raw for _, raw in sorted(due, key=lambda item: item[0])]
         store_report = playstation_client.investigate(due_games)
@@ -304,20 +335,23 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                                           checked.get(key), checked_at)
             if merged is not None:
                 states[key] = merged
+            if key in candidate_keys and ((checked.get(key) or {}).get("taiwan") or {}).get("outcome") in official_store.ANSWERS:
+                candidate_checks["playstation"] += 1
     code_states, code_report, code_reads, guess_reads = {}, None, [], []
     if nintendo_code_client is not None:
-        # The software codes of the US eShop pages IGDB links, for the published
-        # NS/NS2 games (nintendo_codes): upcoming games first, the soonest first.
+        # The software codes of the US eShop pages IGDB links, for the NS/NS2 games
+        # looked for (nintendo_codes): the listed games first, upcoming games first,
+        # the soonest first.
         due = []
-        for public in catalog["games"]:
+        for public, versions, turn in tracked:
             raw = raw_by_key.get(public["id"])
-            versions = [code for code in nintendo_japan.PLATFORMS if any(p["code"] == code for p in public["platforms"])]
+            versions = [code for code in nintendo_japan.PLATFORMS if code in versions]
             if raw is None or not versions:
                 continue
             state = master["games"][public["id"]].get(nintendo_codes.FIELD)
             links = nintendo_codes.due_links(raw, state, today)
             if links:
-                due.append((_code_order(public, raw, today), public["id"], raw, state, links,
+                due.append(((turn, *_code_order(public, raw, today)), public["id"], raw, state, links,
                             nintendo_codes.guesses(raw, versions)))
         for _, key, raw, state, links, guessed in sorted(due, key=lambda item: item[0]):
             found = {}
@@ -327,6 +361,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                     break  # Not read this run: still due.
                 found[url] = read
                 code_reads.append(read)
+                candidate_checks["us_eshop"] += key in candidate_keys
             # The pages guessed from its name stay (read below).
             merged = nintendo_codes.merge(state, raw, found, checked_at, guessed)
             if merged != state:
@@ -337,11 +372,11 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         return nintendo_codes.codes(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
     japan_states, japan_report = {}, None
     if nintendo_japan_client is not None:
-        # Nintendo Japan's day for the published NS/NS2 games that are due (nintendo_japan).
+        # Nintendo Japan's day for the NS/NS2 games looked for that are due (nintendo_japan).
         due = []
-        for public in catalog["games"]:
+        for public, versions, turn in tracked:
             raw = raw_by_key.get(public["id"])
-            codes = [code for code in nintendo_japan.PLATFORMS if any(p["code"] == code for p in public["platforms"])]
+            codes = [code for code in nintendo_japan.PLATFORMS if code in versions]
             if raw is None or not codes:
                 continue
             state = master["games"][public["id"]].get(nintendo_japan.FIELD)
@@ -349,58 +384,60 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             upcoming = [day for day in shown if day >= today]
             release = upcoming[0] if upcoming else (shown[-1] if shown else None)
             if nintendo_japan.is_due(state, release, today, software_codes(public["id"])):
-                # Upcoming games first, the soonest first; never-answered games
-                # before others of the same day.
+                # The listed games first: upcoming games first, the soonest first;
+                # never-answered games before others of the same day.
                 last = (state or {}).get("checked_at") or ""
                 distance = abs((release - today).days) if release else 0
-                due.append(((release is None, not upcoming, distance, bool(last), last,
+                due.append(((turn, release is None, not upcoming, distance, bool(last), last,
                              -(raw.get("hypes") or 0), raw["id"]), public, raw, codes))
         japan_reads = []
-        for _, public, raw, codes in sorted(due, key=lambda item: item[0]):
+        for order, public, raw, codes in sorted(due, key=lambda item: item[0]):
             # IGDB's own day for each version (also when the calendar shows another).
-            igdb_days = {}
-            for code in codes:
-                release = next((r for r in public["releases"] if r["platform"] == code), None)
-                official = release and release["source"] == "official_registry" and release.get("source_date")
-                igdb_days[code] = date.fromisoformat(release["source_date"] if official else release["date"]) if release else None
-            read = nintendo_japan.lookup(nintendo_japan_client, raw, master["games"][public["id"]], igdb_days, today,
-                                         software_codes(public["id"]))
+            read = nintendo_japan.lookup(nintendo_japan_client, raw, master["games"][public["id"]],
+                                         igdb_days(public, codes, order[0]), today, software_codes(public["id"]))
             japan_reads.append(read)
             japan_states[public["id"]] = nintendo_japan.merge(
                 master["games"][public["id"]].get(nintendo_japan.FIELD), raw, read, checked_at, tracked=tuple(codes))
+            candidate_checks["nintendo_japan"] += public["id"] in candidate_keys and read["status"] == "ok"
         japan_report = (len(due), japan_reads, nintendo_japan_client.request_count)
     if nintendo_taiwan_client is not None or nintendo_schedule_client is not None or nintendo_search_client is not None:
-        # Nintendo's Taiwan and Hong Kong pages, read once for every published NS/NS2 game.
+        # Nintendo's Taiwan and Hong Kong pages, read once for every NS/NS2 game looked for.
         reads = nintendo_reads(nintendo_taiwan_client, nintendo_schedule_client, nintendo_search_client)
         listed = {url: read["entries"] for url, read in reads.items() if read.get("status") == "ok"}
         statuses = {read.get("status") for read in reads.values()}
         read = {"status": "ok" if listed else "rate_limited" if "rate_limited" in statuses else "unavailable",
                 "taiwan": {url for url in nintendo_official.TAIWAN_SOURCES if url in listed}}
-        games, days_by_game, game_codes = {}, {}, {}
-        for public in catalog["games"]:
+        games, days_by_game, game_codes, bound = {}, {}, {}, {}
+        for public, versions, turn in tracked:
             raw = raw_by_key.get(public["id"])
-            codes = [code for code in official_store.NINTENDO_PLATFORMS if any(p["code"] == code for p in public["platforms"])]
+            codes = [code for code in official_store.NINTENDO_PLATFORMS if code in versions]
             if raw is None or not codes:
                 continue
             days = {}
             japan = japan_states.get(public["id"], master["games"][public["id"]].get(nintendo_japan.FIELD))
-            for code in codes:
-                release = next((r for r in public["releases"] if r["platform"] == code), None)
-                anchors = []
-                if release:
-                    # IGDB's own day, also when the calendar already shows the Taiwan or Japan one.
-                    official = release["source"] == "official_registry" and release.get("source_date")
-                    anchors.append(date.fromisoformat(release["source_date"] if official else release["date"]))
+            for code, day in igdb_days(public, codes, turn).items():
+                # IGDB's own day, also when the calendar already shows the Taiwan or Japan one.
+                anchors = [day] if day else []
                 # And Nintendo Japan's day: an Asian release often keeps Japan's.
                 product, _ = nintendo_japan.current(japan, code, checked_at)
                 if product and date.fromisoformat(product["date"]) not in anchors:
                     anchors.append(date.fromisoformat(product["date"]))
                 days[code] = tuple(anchors) or None
             games[public["id"]] = (raw, master["games"][public["id"]], days)
-            days_by_game[public["id"]] = days
+            if turn == 0:
+                days_by_game[public["id"]] = days
+            candidate_checks["nintendo_lists"] += turn == 2 and bool(listed)
             # The game's software codes: its US eShop pages', and its Nintendo Japan products'.
             game_codes[public["id"]] = software_codes(public["id"]) | nintendo_japan.codes(japan)
-        matched = nintendo_official.match(nintendo_official.products(listed), games, game_codes) if listed else {}
+            # The products already bound to its versions: followed (nintendo_official.follow).
+            current = states.get(public["id"], master["games"][public["id"]].get(official_store.FIELD))
+            bound[public["id"]] = {code: product for code, product in official_store.nintendo_products(current)
+                                   if code in codes}
+        rows = nintendo_official.products(listed) if listed else []
+        # The listed games keep the products they match without the others (secondary).
+        secondary = {public["id"] for public, _, turn in tracked if turn}
+        matched = nintendo_official.follow(rows, nintendo_official.match(rows, games, game_codes, secondary),
+                                           bound) if listed else {}
         merged_states = {}
         for key, (raw, row, days) in games.items():
             current = states.get(key, row.get(official_store.FIELD))
@@ -425,12 +462,15 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                     state = official_store.merge_price(state, code, price_read, checked_at)
                 merged_states[key] = state
         # Each matched product's Hong Kong eShop page, for its languages when due
-        # (not while Nintendo Taiwan lists them completely): products never read
-        # first, then upcoming games, the oldest read first.
+        # (not while Nintendo Taiwan lists them completely), for the games the
+        # site shows: products never read first, then upcoming games, the oldest
+        # read first.
         if nintendo_page_client is not None:
-            shown = {row["id"]: row["releases"] for row in catalog["games"]}
+            shown = {row["id"]: row["releases"] for row in catalog["games"] + catalog.get("undated_games", [])}
             due = []
             for key, state in merged_states.items():
+                if key not in shown:
+                    continue
                 for code, product in official_store.nintendo_products(state):
                     if official_store.full_taiwan_list(official_store.current_taiwan_languages(state, code, checked_at)):
                         continue
@@ -451,10 +491,13 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             if merged_states[key] is not None and merged_states[key] != base:
                 states[key] = merged_states[key]
         listing = reads[TW_LIST_URL]
-        listed_ns = sum(1 for found in matched.values() if TW_LIST_URL in (found.get("NS") or {}).get("sources", []))
+        # The receipt's counts are the listed games'.
+        listed_matches = {key: found for key, found in matched.items() if key in days_by_game}
+        listed_ns = sum(1 for found in listed_matches.values()
+                        if TW_LIST_URL in (found.get("NS") or {}).get("sources", []))
         switch = ({"status": listing.get("status"), "entries": listing.get("entries")},
                   sum(1 for days in days_by_game.values() if "NS" in days), listed_ns)
-        nintendo = (reads, days_by_game, matched, price_read)
+        nintendo = (reads, days_by_game, listed_matches, price_read)
     if nintendo_code_client is not None:
         # The versions with no Taiwan, Hong Kong or Japan shop after today's reads
         # (Nintendo Taiwan's and Hong Kong's lists, the Japan eShop), of a game IGDB
@@ -562,6 +605,11 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         catalog["games"] + catalog.get("undated_games", []))
     # How many console versions have no shop page yet, and how many use a US one.
     status["store_pages"] = store_page_summary(catalog["games"] + catalog.get("undated_games", []), today)
+    # The console pages looked for off the list: the games looked for, those
+    # listed by their console pages' days, and the versions without a day.
+    status["store_page_candidates"] = store_candidate_summary(
+        master["games"], (previous or {}).get("games"), len(candidate_keys), candidate_checks, start,
+        start + timedelta(days=365))
     # Optional enrichment must never turn old retained evidence into new data.
     for id_ in retained_ids:
         key = "igdb:" + str(id_)
