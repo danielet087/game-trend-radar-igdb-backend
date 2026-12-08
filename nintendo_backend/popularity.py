@@ -26,12 +26,25 @@ PAGE_IDS = 100  # two types per game stay well under IGDB's 500-row page
 POOL_EXCLUSIONS = {"not_standalone_game", "cancelled_or_rumored", "no_tracked_native_platform"}
 # Games the owner asked to list whatever their interest or day (2026-12-07): the
 # console versions of games only Twitch brought in, and Exterminauts' PS5 version
-# (its Steam version is not sold in Taiwan). catalog.normalize_game leaves out
-# their interest reasons and puts their days after the window on the calendar.
+# (its Steam version is not sold in Taiwan). Each run looks them up and looks
+# for their console pages first among the games off the list.
 REQUESTED_GAMES = {346968: "Bakudo", 404342: "Bombanana!", 371097: "Hazard Levels",
                    369448: "Re:Burn The Bonfire of Taiwan", 415005: "The Witcher 3: Wild Hunt Remastered",
                    399887: "Warota: I Live Next to The Demon King's Castle LOL", 398388: "Witch the Showdown",
                    414975: "Exterminauts"}
+# Whether they are listed on request yet (catalog.normalize_game: no interest
+# reasons, any game type, days after the window on the calendar, a day before
+# it enough). Off until the site reads such rows (popularity_basis
+# owner_request, no calendar day, a day after the window): the site's activity
+# records (build_radar_insights.py) and its console list (native.mjs) turn the
+# change on with the 34-game frontend work. Until then they are listed like
+# any other game.
+REQUESTED_LISTED = False
+
+
+def listed_on_request(igdb_id) -> bool:
+    """Whether a game is listed at the owner's request (REQUESTED_LISTED)."""
+    return REQUESTED_LISTED and igdb_id in REQUESTED_GAMES
 
 
 def _platform_id(value):
@@ -94,7 +107,7 @@ def pool_member(row: dict, start: date, end: date) -> bool:
     """A standalone, not-cancelled game with an exact NS/NS2 day in [start, end);
     not a game listed at the owner's request (REQUESTED_GAMES), which does not
     move the bar for the others."""
-    if set(row.get("eligibility_reasons") or []) & POOL_EXCLUSIONS or row.get("igdb_id") in REQUESTED_GAMES:
+    if set(row.get("eligibility_reasons") or []) & POOL_EXCLUSIONS or listed_on_request(row.get("igdb_id")):
         return False
     return any(isinstance(record, dict) and record.get("platform") in SWITCH_PLATFORMS.values()
                and record.get("precision") == "day"
@@ -176,7 +189,7 @@ def admit(rows: dict[str, dict], values: dict[int, dict] | None, *, start: date,
             row["popscore_admitted_at"] = since or checked_at
             row["eligibility_reasons"] = [reason for reason in row["eligibility_reasons"] if not reason.startswith("hypes_")]
             row["calendar_eligible"] = not row["eligibility_reasons"]
-        elif row["igdb_id"] in REQUESTED_GAMES:
+        elif listed_on_request(row["igdb_id"]):
             # Listed at the owner's request: it has no interest reasons (normalize_game).
             row["popularity_basis"] = "owner_request"
             row["popscore_admitted_at"] = since

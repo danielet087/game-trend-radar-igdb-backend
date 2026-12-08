@@ -8,6 +8,7 @@ from pathlib import Path
 
 from nintendo_backend import nintendo_japan as J, nintendo_official as O, nintendo_taiwan_search as Q, official_store as S
 from nintendo_backend import popularity
+import pytest
 from nintendo_backend.catalog import build_documents, normalize_game, store_page_versions
 from nintendo_backend.collect import collect
 from nintendo_backend.nintendo_schedule import TW_URL, parse_schedule
@@ -205,7 +206,24 @@ def test_the_games_off_the_list_looked_for_meet_every_condition_but_the_day():
     assert store_page_versions(row_for(year), START, None) == ()
 
 
-def test_a_requested_game_is_listed_whatever_its_interest_or_day():
+@pytest.fixture
+def on_request(monkeypatch):
+    """The requested games listed on request (once the site reads such rows)."""
+    monkeypatch.setattr(popularity, "REQUESTED_LISTED", True)
+
+
+def test_until_the_site_reads_them_the_requested_games_are_tracked_not_listed_on_request():
+    exterminauts = raw_game(414975, "Exterminauts", tbd(167), hypes=2, platforms=(167,))
+    row = normalize_game(exterminauts, START, END, CHECKED)
+    assert row["eligibility_reasons"] == ["hypes_below_threshold", "no_exact_release_in_window"]
+    # Its console pages are looked for all the same, the dates kept for later.
+    assert store_page_versions(row, START, None) == ("PS5",)
+    early = raw_game(414975, "Exterminauts", exact("2025-02-01", 167), hypes=2, platforms=(167,))
+    master, public, _ = build_documents([early], start=START, checked_at=CHECKED)
+    assert public["games"] == [] and master["games"]["igdb:414975"]["popularity_basis"] is None
+
+
+def test_a_requested_game_is_listed_whatever_its_interest_or_day(on_request):
     exterminauts = 414975
     assert exterminauts in popularity.REQUESTED_GAMES
     # After the window, at hypes 2: on the calendar.
@@ -227,7 +245,7 @@ def test_a_requested_game_is_listed_whatever_its_interest_or_day():
     assert store_page_versions(normalize_game(early, START, END, CHECKED), START, None) == ()
 
 
-def test_a_requested_game_is_listed_whatever_igdb_calls_it_and_does_not_move_the_popscore_bar():
+def test_a_requested_game_is_listed_whatever_igdb_calls_it_and_does_not_move_the_popscore_bar(on_request):
     witcher = raw_game(415005, "The Witcher 3: Wild Hunt Remastered", exact("2026-09-29", 508, 1),
                        exact("2026-09-29", 167, 2), hypes=None, platforms=(508, 167), game_type={"type": "Update"})
     row = normalize_game(witcher, START, END, CHECKED)
@@ -272,7 +290,7 @@ class Lookup:
         return [deepcopy(self.games[id_]) for id_ in ids if id_ in self.games]
 
 
-def test_the_requested_games_are_looked_up_whatever_their_days():
+def test_the_requested_games_are_looked_up_whatever_their_days(on_request):
     exterminauts = raw_game(414975, "Exterminauts", exact("2025-02-01", 167), hypes=2, platforms=(167,))
     api = Lookup([metaphor()], [metaphor(), exterminauts])
     master, public, status = collect(api, start=START, checked_at=CHECKED, requested_ids=(414975, 346968))

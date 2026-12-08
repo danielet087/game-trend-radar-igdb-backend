@@ -15,7 +15,7 @@ from .profile import game_profile, stored_raw
 from .official_descriptions import candidates as description_candidates
 from .igdb import CollectionError
 from . import popularity
-from .popularity import REQUESTED_GAMES
+from .popularity import REQUESTED_GAMES, listed_on_request
 from .languages import platform_editions, platform_language_support
 from .taiwan_releases import official_releases
 from . import nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_official, official_store
@@ -308,10 +308,11 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     possible = [r for r in releases if (not r["range_start"] or not r["range_end"] or
                 (date.fromisoformat(r["range_start"]) < end and date.fromisoformat(r["range_end"]) >= start))]
     calendar_releases, selected_records = [], {}
-    # A game the owner asked for is listed whatever its day (REQUESTED_GAMES):
-    # a day after the window goes on the calendar too. A day before the
-    # calendar's first one is an earlier release (below), for every game.
-    requested = game["id"] in REQUESTED_GAMES
+    # A game the owner asked for is listed whatever its day (REQUESTED_GAMES,
+    # once popularity.REQUESTED_LISTED): a day after the window goes on the
+    # calendar too. A day before the calendar's first one is an earlier
+    # release (below), for every game.
+    requested = listed_on_request(game["id"])
 
     def on_calendar(day):
         day = date.fromisoformat(day)
@@ -561,14 +562,15 @@ def store_page_versions(row, start, cuts):
     day (a standalone game, not cancelled, screened; hypes, or for NS/NS2 a
     PopScore at the bar) and has no exact IGDB day in the window; not a version
     IGDB says came out before the window. Every version of a game the owner
-    asked for (REQUESTED_GAMES), whatever its day."""
+    asked for (REQUESTED_GAMES), whatever its day or reasons (tracked before
+    they are listed on request, popularity.REQUESTED_LISTED)."""
     reasons = set(row.get("eligibility_reasons") or [])
     codes = tuple(platform["code"] for platform in row.get("platforms") or [] if platform.get("code") in ("NS", "NS2", "PS5"))
-    if row.get("calendar_eligible") or not codes or reasons - STORE_PAGE_REASONS:
+    if row.get("calendar_eligible") or not codes:
         return ()
     if row.get("igdb_id") in REQUESTED_GAMES:
         return codes
-    if "no_exact_release_in_window" not in reasons:
+    if reasons - STORE_PAGE_REASONS or "no_exact_release_in_window" not in reasons:
         return ()
     if any(reason.startswith("hypes_") for reason in reasons) and not (
             any(code in ("NS", "NS2") for code in codes) and popscore_at_bar(row, cuts)):
@@ -597,7 +599,7 @@ def store_candidate_summary(rows, previous_rows, candidate_count, checked, start
         name = row.get("display_name") or row.get("name_en")
         codes = [platform.get("code") for platform in row.get("platforms") or []]
         records = row.get("release_records") or []
-        if (row.get("calendar_eligible") and row.get("igdb_id") not in REQUESTED_GAMES
+        if (row.get("calendar_eligible") and not listed_on_request(row.get("igdb_id"))
                 and not any((record := igdb_record(records, code)) and first <= date.fromisoformat(record["date"]) < end
                             for code in codes)):
             versions = {}
