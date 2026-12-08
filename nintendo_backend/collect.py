@@ -287,6 +287,10 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         if key not in seen and key in raw_by_key and (versions := store_page_versions(row, start, cuts)):
             tracked.append((row, versions, 2))
     candidate_keys = {public["id"] for public, _, turn in tracked if turn == 2}
+
+    def off_request(turn, raw):
+        """Off the list, a game the owner asked for (REQUESTED_GAMES) goes first."""
+        return turn == 2 and raw["id"] not in popularity.REQUESTED_GAMES
     candidate_checks = {"playstation": 0, "nintendo_japan": 0, "us_eshop": 0, "nintendo_lists": 0}
 
     def igdb_days(public, codes, turn):
@@ -332,9 +336,10 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                     release = min((date.fromisoformat(r["date"]) for r in public["releases"]), default=None)
                 upcoming = release is not None and release >= today
                 distance = abs((release - today).days) if release else 0
-                # The games off the list after the listed ones, the most hyped first.
-                due.append(((turn == 2, release is None, not upcoming, distance, bool(last), last,
-                             -(raw.get("hypes") or 0), raw["id"]), raw))
+                # The games off the list after the listed ones: the requested ones
+                # first, then the most hyped.
+                due.append(((turn == 2, off_request(turn, raw), release is None, not upcoming, distance,
+                             bool(last), last, -(raw.get("hypes") or 0), raw["id"]), raw))
         due_games = [raw for _, raw in sorted(due, key=lambda item: item[0])]
         store_report = playstation_client.investigate(due_games)
         checked = store_report.get("games") if isinstance(store_report, dict) else None
@@ -361,8 +366,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             state = master["games"][public["id"]].get(nintendo_codes.FIELD)
             links = nintendo_codes.due_links(raw, state, today)
             if links:
-                due.append(((turn, *_code_order(public, raw, today)), public["id"], raw, state, links,
-                            nintendo_codes.guesses(raw, versions)))
+                due.append(((turn, off_request(turn, raw), *_code_order(public, raw, today)), public["id"], raw,
+                            state, links, nintendo_codes.guesses(raw, versions)))
         for _, key, raw, state, links, guessed in sorted(due, key=lambda item: item[0]):
             found = {}
             for url in links:
@@ -398,8 +403,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 # never-answered games before others of the same day.
                 last = (state or {}).get("checked_at") or ""
                 distance = abs((release - today).days) if release else 0
-                due.append(((turn, release is None, not upcoming, distance, bool(last), last,
-                             -(raw.get("hypes") or 0), raw["id"]), public, raw, codes))
+                due.append(((turn, off_request(turn, raw), release is None, not upcoming, distance, bool(last),
+                             last, -(raw.get("hypes") or 0), raw["id"]), public, raw, codes))
         japan_reads = []
         for order, public, raw, codes in sorted(due, key=lambda item: item[0]):
             # IGDB's own day for each version (also when the calendar shows another).

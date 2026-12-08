@@ -91,8 +91,10 @@ def _day(value):
 
 
 def pool_member(row: dict, start: date, end: date) -> bool:
-    """A standalone, not-cancelled game with an exact NS/NS2 day in [start, end)."""
-    if set(row.get("eligibility_reasons") or []) & POOL_EXCLUSIONS:
+    """A standalone, not-cancelled game with an exact NS/NS2 day in [start, end);
+    not a game listed at the owner's request (REQUESTED_GAMES), which does not
+    move the bar for the others."""
+    if set(row.get("eligibility_reasons") or []) & POOL_EXCLUSIONS or row.get("igdb_id") in REQUESTED_GAMES:
         return False
     return any(isinstance(record, dict) and record.get("platform") in SWITCH_PLATFORMS.values()
                and record.get("precision") == "day"

@@ -227,6 +227,28 @@ def test_a_requested_game_is_listed_whatever_its_interest_or_day():
     assert store_page_versions(normalize_game(early, START, END, CHECKED), START, None) == ()
 
 
+def test_a_requested_game_is_listed_whatever_igdb_calls_it_and_does_not_move_the_popscore_bar():
+    witcher = raw_game(415005, "The Witcher 3: Wild Hunt Remastered", exact("2026-09-29", 508, 1),
+                       exact("2026-09-29", 167, 2), hypes=None, platforms=(508, 167), game_type={"type": "Update"})
+    row = normalize_game(witcher, START, END, CHECKED)
+    assert row["eligibility_reasons"] == [] and row["calendar_eligible"]
+    assert [(r["platform"], r["date"]) for r in row["earlier_releases"]] == [("NS2", "2026-09-29"), ("PS5", "2026-09-29")]
+    assert not popularity.pool_member(row, date(2026, 9, 1), END)
+    # Another game IGDB calls an update stays off the list.
+    other = normalize_game({**witcher, "id": 415006}, START, END, CHECKED)
+    assert "not_standalone_game" in other["eligibility_reasons"]
+
+
+def test_off_the_list_the_requested_games_are_looked_for_first():
+    hyped = raw_game(2011, "Big Quest", {"id": 1, "platform": {"id": 167}, "category": 2, "y": 2027, "region": 8},
+                     hypes=90, platforms=(167,), websites=[{"url": PS5_REQUEST.replace("en-tw", "en-us")}])
+    asked = raw_game(414975, "Exterminauts", {"id": 2, "platform": {"id": 167}, "category": 2, "y": 2027, "region": 8},
+                     hypes=2, platforms=(167,), websites=[{"url": PS5_REQUEST.replace("en-tw", "en-us")}])
+    store = Store()
+    collect(API([hyped, asked]), start=START, checked_at=CHECKED, playstation_client=store)
+    assert store.asked == [414975, 2011]
+
+
 class Lookup:
     """IGDB holding these games: the release query finds the first; game lookups answer by id."""
     request_count, retry_count = 4, 0

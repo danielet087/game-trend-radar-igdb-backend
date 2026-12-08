@@ -380,7 +380,9 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     reasons = []
     if not tracked:
         reasons.append("no_tracked_native_platform")
-    if game_type not in ALLOWED_TYPES:
+    if game_type not in ALLOWED_TYPES and not requested:
+        # A game the owner asked for is listed whatever IGDB calls it (The Witcher 3:
+        # Wild Hunt Remastered: 「平台版本表有 Steam、PS5、NS2 三列」).
         reasons.append("not_standalone_game")
     if cancelled:
         reasons.append("cancelled_or_rumored")
