@@ -32,13 +32,13 @@ REQUESTED_GAMES = {346968: "Bakudo", 404342: "Bombanana!", 371097: "Hazard Level
                    369448: "Re:Burn The Bonfire of Taiwan", 415005: "The Witcher 3: Wild Hunt Remastered",
                    399887: "Warota: I Live Next to The Demon King's Castle LOL", 398388: "Witch the Showdown",
                    414975: "Exterminauts"}
-# Whether they are listed on request yet (catalog.normalize_game: no interest
+# Whether they are listed on request (catalog.normalize_game: no interest
 # reasons, any game type, days after the window on the calendar, a day before
-# it enough). Off until the site reads such rows (popularity_basis
-# owner_request, no calendar day, a day after the window): the site's activity
-# records (build_radar_insights.py) and its console list (native.mjs) turn the
-# change on with the 34-game frontend work. Until then they are listed like
-# any other game.
+# it enough; the public row says so, listed_on_request). On since 2026-12-08,
+# with the 34-game frontend work: the site's activity records
+# (build_radar_insights.py) and its console list (native.mjs) read such rows
+# (popularity_basis owner_request, no calendar day, a day after the window).
+# Off, they are listed like any other game.
 REQUESTED_LISTED = True
 
 
