@@ -39,7 +39,7 @@ REQUESTED_GAMES = {346968: "Bakudo", 404342: "Bombanana!", 371097: "Hazard Level
 # records (build_radar_insights.py) and its console list (native.mjs) turn the
 # change on with the 34-game frontend work. Until then they are listed like
 # any other game.
-REQUESTED_LISTED = False
+REQUESTED_LISTED = True
 
 
 def listed_on_request(igdb_id) -> bool:
