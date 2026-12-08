@@ -396,7 +396,10 @@ def test_a_ps5_link_from_the_description_follows_a_change_of_description(tmp_pat
     assert "playstation_url_from_description" not in row
     second, row = collect("2026-10-11T16:05:00Z", first, "Nintendo")
     assert row["description_source_url"] == eshop
-    assert (row["playstation_url"], row["platform_urls"]) == (None, {})
+    # The US store item IGDB links is the shop again: the Taiwan store was never checked
+    # (the owner, 2026-12-08: 「PlayStation 商店（美國）」).
+    assert (row["playstation_url"], row["platform_urls"]) == (
+        None, {"PS5": "https://store.playstation.com/en-us/concept/10012345"})
     assert "playstation_url_from_description" not in second["games"]["igdb:12345"]
     # A later PlayStation description gives the link back.
     _, row = collect("2026-10-19T16:05:00Z", second, "PlayStation")

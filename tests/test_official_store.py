@@ -581,3 +581,52 @@ def test_games_not_out_yet_are_read_once_more_for_the_store_pages_own_day(monkey
     for read in (None, {k: v for k, v in evidence(players=PLAYERS).items() if k != "date"}):
         assert S.is_due(state(checked=before, evidence=read), game(), date(2026, 11, 3), today)
         assert not S.is_due(state(checked=after, evidence=read), game(), date(2026, 11, 3), date(2026, 12, 7))
+
+
+US = REQUEST.replace("en-tw", "en-us")
+
+
+def unmatched(**changes):
+    return state(outcome="unconfirmed", evidence=None, confirmed_at=None, request_url=None, **changes)
+
+
+def test_a_ps5_version_the_taiwan_store_does_not_have_links_the_us_store_item_igdb_links():
+    # The owner (2026-12-08): 「PlayStation 商店（美國）」 when the Taiwan store does not have it.
+    for store in (None, unmatched(listed=False),
+                  state(outcome="unavailable", evidence=None, confirmed_at=None, request_url=None, checked_at=None)):
+        row = normalize_game(game(), START, END, CHECKED, store_state=store)
+        assert (row["platform_urls"], row["playstation_url"]) == ({"PS5": US}, None)
+    # The Taiwan store has the item, unmatched (another platform, say): likely another product.
+    assert normalize_game(game(), START, END, CHECKED, store_state=unmatched(listed=True))["platform_urls"] == {}
+    # A check from before that was recorded: none until it is checked once more (is_due).
+    assert normalize_game(game(), START, END, CHECKED, store_state=unmatched())["platform_urls"] == {}
+    # Confirmed: the Taiwan item.
+    assert normalize_game(game(), START, END, CHECKED, store_state=state())["platform_urls"] == {"PS5": PUBLIC}
+    # Only the US store, and only an item page.
+    for url in (REQUEST.replace("en-tw", "en-gb"), "https://www.playstation.com/en-us/games/a-game/"):
+        assert normalize_game(game(websites=[{"url": url}]), START, END, CHECKED, store_state=None)["platform_urls"] == {}
+
+
+def test_a_check_records_whether_the_taiwan_store_has_the_item_and_an_error_keeps_it():
+    for listed in (True, False):
+        found = S.merge(None, game(), {"taiwan": {**report("unconfirmed")["taiwan"], "listed": listed}}, CHECKED)
+        assert found["PS5"]["listed"] is listed and S.validated_state(game(), found, CHECKED)["PS5"]["listed"] is listed
+        later = S.merge(found, game(), report("unavailable"), "2026-10-05T03:00:00Z")
+        assert later["PS5"]["listed"] is listed and S.taiwan_listed(later) is listed
+    assert S.merge(None, game(), report(), CHECKED)["PS5"]["listed"] is True
+    # Never answered: nothing recorded, nothing listed.
+    unanswered = S.merge(None, game(), report("unavailable"), CHECKED)
+    assert "listed" not in unanswered["PS5"] and not S.taiwan_listed(unanswered) and not S.taiwan_listed(None)
+    # A forged value is dropped.
+    forged = unmatched(listed="yes")
+    assert "listed" not in S.validated_state(game(), forged, CHECKED)["PS5"]
+
+
+def test_an_unmatched_check_from_before_listing_was_recorded_is_repeated_once_for_a_us_store_item():
+    before, after, today = "2026-12-08T09:00:00Z", "2026-12-08T11:00:00Z", date(2026, 12, 8)
+    for release in (date(2026, 12, 1), date(2027, 3, 1), None):
+        assert S.is_due(unmatched(checked=before), game(), release, today)
+        assert not S.is_due(unmatched(checked=after, listed=False), game(), release, today)
+        # Without a US store item, or once listing is recorded: its turns as before.
+        assert not S.is_due(unmatched(checked=before), game(websites=[{"url": REQUEST}]), release, today)
+        assert not S.is_due(unmatched(checked=before, listed=True), game(), release, today)

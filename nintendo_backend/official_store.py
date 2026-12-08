@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 from .languages import LANGUAGE_NAMES, support_entry
 from . import nintendo_eshop, nintendo_schedule, nintendo_taiwan, nintendo_taiwan_search
 from .playstation import (PRODUCT_ID, UNDATED_TYPES, concept_id as sony_concept_id, official_url as playstation_url,
-                          product_id as sony_product_id, product_page_url, taiwan_store_urls)
+                          product_id as sony_product_id, product_page_url, taiwan_store_urls, us_store_url)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 FIELD = "official_store"
@@ -94,6 +94,11 @@ EDITION_PRICES_SINCE = datetime(2026, 12, 6, 9, 30, tzinfo=timezone.utc)
 # 48 hours early and says so only on its own page): an upcoming version the
 # store confirmed is checked once more at once, not at its next turn.
 PREMIUM_EDITIONS_SINCE = datetime(2026, 12, 6, 12, 15, tzinfo=timezone.utc)
+# From this time a check records whether the Taiwan store has any of the IGDB-
+# linked items at all (listed; the owner, 2026-12-08: a PS5 version it does not
+# have links to the US store item IGDB links): an earlier check that found no
+# match is repeated once for a game IGDB links a US store item to.
+LISTED_SINCE = datetime(2026, 12, 8, 10, 30, tzinfo=timezone.utc)
 # A price is shown only while its last check is this recent.
 PRICE_MAX_AGE = timedelta(days=7)
 # A check that answered (the item is confirmed, or the store does not have it)
@@ -324,6 +329,8 @@ def _validated_ps5(entry, game, now):
         return None
     result = {"outcome": entry["outcome"], "urls": list(urls), "checked_at": entry.get("checked_at"),
               "attempted_at": entry["attempted_at"], "request_url": None, "evidence": None, "confirmed_at": None}
+    if type(entry.get("listed")) is bool and entry.get("checked_at") is not None:
+        result["listed"] = entry["listed"]
     evidence, confirmed = valid_evidence(entry.get("evidence")), _stamp(entry.get("confirmed_at"))
     if (evidence and confirmed and confirmed <= now and entry.get("request_url") in taiwan_store_urls(game)):
         result.update(request_url=entry["request_url"], evidence=evidence, confirmed_at=entry["confirmed_at"])
@@ -682,6 +689,9 @@ def is_due(state, game, release_day, today, until=None):
             and (release_day is None or release_day >= today) and isinstance(entry.get("evidence"), dict)
             and entry["evidence"].get("product_id")):
         return True  # Once more, reading every premium edition's own page (PREMIUM_EDITIONS_SINCE).
+    if (today >= LISTED_SINCE.date() and _stamp(entry["checked_at"]) < LISTED_SINCE and "listed" not in entry
+            and not entry.get("evidence") and us_store_url(game)):
+        return True  # Once more, for whether the Taiwan store has the item at all (LISTED_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
@@ -711,6 +721,10 @@ def merge(state, game, report, checked_at):
              "checked_at": checked_at if taiwan["outcome"] in ANSWERS else previous.get("checked_at"),
              "attempted_at": checked_at, "request_url": previous.get("request_url"),
              "evidence": deepcopy(previous.get("evidence")), "confirmed_at": previous.get("confirmed_at")}
+    if taiwan["outcome"] in ANSWERS:
+        entry["listed"] = taiwan.get("listed") is True or taiwan["outcome"] == "confirmed"
+    elif type(previous.get("listed")) is bool:
+        entry["listed"] = previous["listed"]
     if taiwan["outcome"] == "confirmed":
         evidence = valid_evidence(_resolved_extras(taiwan.get("evidence"), previous.get("evidence")))
         entry.update(request_url=taiwan.get("url") if evidence else None, evidence=evidence,
@@ -723,6 +737,27 @@ def merge(state, game, report, checked_at):
             # The store answered without this item: its earlier data no longer stands.
             entry.update(request_url=None, evidence=None, confirmed_at=None)
     return {**base, "igdb_id": game["id"], "name_en": game["name"].strip(), "PS5": entry}
+
+
+def taiwan_listed(state):
+    """Whether the Taiwan PlayStation Store has the game's PS5 item: confirmed,
+    or one of the IGDB-linked items it has without a match (listed). Not when
+    it was never checked, never answered, or does not have the items. An answer
+    from before that was recorded counts as listed until it is checked once
+    more (LISTED_SINCE)."""
+    entry = (state or {}).get("PS5")
+    if not entry or entry.get("checked_at") is None:
+        return False
+    if entry["outcome"] == "confirmed" or entry.get("evidence"):
+        return True
+    return entry.get("listed", True)
+
+
+def us_store_link(game, state):
+    """The PS5 version's shop when the Taiwan PlayStation Store does not have
+    it (taiwan_listed) and nothing else gives one: the US store item IGDB links
+    (the owner, 2026-12-08: 「PlayStation 商店（美國）」), or None."""
+    return None if taiwan_listed(state) else us_store_url(game)
 
 
 def _final(evidence, confirmed_at):

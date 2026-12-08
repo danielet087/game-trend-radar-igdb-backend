@@ -767,6 +767,27 @@ def _discovery_store_url(value, region):
         return None
 
 
+def us_store_url(game):
+    """The first US PlayStation Store item (an en-us product or concept page)
+    IGDB links to the game, or None. The owner (2026-12-08): a PS5 version the
+    Taiwan store does not have links there, as 「PlayStation 商店（美國）」."""
+    for website in game.get("websites") if isinstance(game, dict) and isinstance(game.get("websites"), list) else []:
+        value = website.get("url") if isinstance(website, dict) else None
+        if not isinstance(value, str) or len(value) > 2000:
+            continue
+        try:
+            parsed = urlsplit(value)
+            if (parsed.scheme != "https" or parsed.hostname != "store.playstation.com" or parsed.username
+                    or parsed.password or parsed.port is not None or parsed.query or parsed.fragment):
+                continue
+        except ValueError:
+            continue
+        match = _STORE_PATH.fullmatch(parsed.path)
+        if match and match[1] == "en-us":
+            return "https://store.playstation.com/en-us/" + (match[2] or match[4]) + "/" + (match[3] or match[5])
+    return None
+
+
 def taiwan_store_urls(game):
     """The Taiwan storefront pages of the store items IGDB links to this game."""
     urls = []
@@ -925,12 +946,14 @@ class PlayStationStoreClient:
                 outcome = ("confirmed" if "confirmed" in taiwan_results else taiwan_stop if taiwan_stop
                            else "no_url" if not taiwan_urls else "unavailable" if "unavailable" in taiwan_results
                            else "unconfirmed")
+                # Whether the Taiwan store has any of the items, matched or not (us_store_url).
+                listed = any(cache.get(url, ("error", None))[0] == "page" for url in attempted if url in taiwan_urls)
                 result["igdb:" + str(game["id"])] = {"igdb_id": game["id"], "name_en": game["name"],
                     "status": ("confirmed_concept" if found.get("concept_id") else "confirmed_product") if found else last_status,
                     "attempted_urls": attempted,
                     "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
                     "evidence": found,
-                    "taiwan": {"outcome": outcome, "urls": taiwan_urls, "url": taiwan_url,
+                    "taiwan": {"outcome": outcome, "urls": taiwan_urls, "url": taiwan_url, "listed": listed,
                                "evidence": deepcopy(found) if outcome == "confirmed" else None}}
         finally:
             if self._owns_session:

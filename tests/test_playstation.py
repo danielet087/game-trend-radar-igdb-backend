@@ -196,24 +196,24 @@ def test_bounded_request_and_elapsed_time_stop_investigation(monkeypatch):
 def test_taiwan_outcome_tells_an_answer_from_an_error():
     report = ps.PlayStationStoreClient(Session([Response()])).investigate([game()])
     taiwan = report["games"]["igdb:123"]["taiwan"]
-    assert taiwan["outcome"] == "confirmed" and taiwan["url"] == URL and taiwan["urls"] == [URL]
+    assert taiwan["outcome"] == "confirmed" and taiwan["url"] == URL and taiwan["urls"] == [URL] and taiwan["listed"]
     assert taiwan["evidence"]["release_time_utc"] == "2027-03-01T16:00:00Z"
     hk_url = URL.replace("en-tw", "en-hk")
     # The Taiwan store does not have the item (404 or a redirect): an answer, even when Hong Kong does.
     for status in (404, 302):
         session = Session([Response(status=status), Response(html(locale="en-hk"), url=hk_url)])
         row = ps.PlayStationStoreClient(session).investigate([game()])["games"]["igdb:123"]
-        assert row["taiwan"] == {"outcome": "unconfirmed", "urls": [URL], "url": None, "evidence": None}
+        assert row["taiwan"] == {"outcome": "unconfirmed", "urls": [URL], "url": None, "listed": False, "evidence": None}
         assert row["evidence"]["region"] == "hong_kong"
-    # A page without the game itself (only its demo) is an answer too.
+    # A page without the game itself (only its demo) is an answer too: the store has the item.
     other = ps.PlayStationStoreClient(Session([Response(html(metadata(storeDisplayClassification="DEMO", topCategory="DEMO"))),
                                                Response(status=404)])).investigate([game()])
-    assert other["games"]["igdb:123"]["taiwan"]["outcome"] == "unconfirmed"
+    assert other["games"]["igdb:123"]["taiwan"]["outcome"] == "unconfirmed" and other["games"]["igdb:123"]["taiwan"]["listed"]
     # A server error, a timeout, the request budget or a rate limit is not.
     for response, outcome in ((Response(status=500), "unavailable"), (requests.Timeout("slow"), "unavailable"),
                               (Response(status=429), "rate_limited")):
         row = ps.PlayStationStoreClient(Session([response, Response(status=404)])).investigate([game()])["games"]["igdb:123"]
-        assert row["taiwan"]["outcome"] == outcome and row["taiwan"]["evidence"] is None
+        assert row["taiwan"]["outcome"] == outcome and row["taiwan"]["evidence"] is None and not row["taiwan"]["listed"]
     assert ps.PlayStationStoreClient(Session([])).investigate([game(websites=[])])["games"]["igdb:123"]["taiwan"]["outcome"] == "no_url"
 
 
@@ -786,3 +786,14 @@ def test_a_names_language_list_counts_without_chinese_and_with_the_games_other_e
     assert ps.parse_store_metadata(page, CONCEPT_URL)["supported_languages"] == ["en", "ko", "ja"]
     unknown = metadata(name="A game (English, Klingon)", screenLanguagesByPlatform=[plain])
     assert ps.parse_store_metadata(html(unknown), URL)["supported_languages"] == []
+
+
+def test_the_us_store_item_igdb_links_is_found_by_its_locale_alone():
+    us = URL.replace("en-tw", "en-us")
+    concept = "https://store.playstation.com/en-us/concept/10000001"
+    assert ps.us_store_url({"websites": [{"url": URL}, {"url": us + "/"}, {"url": concept}]}) == us
+    assert ps.us_store_url({"websites": [{"url": concept}]}) == concept
+    for url in (URL, URL.replace("en-tw", "en-gb"), us + "?ref=igdb", us.replace("https:", "http:"),
+                "https://www.playstation.com/en-us/games/a-game/", "https://store.playstation.com/en-us/search/a"):
+        assert ps.us_store_url({"websites": [{"url": url}]}) is None
+    assert ps.us_store_url({"websites": None}) is None and ps.us_store_url(None) is None

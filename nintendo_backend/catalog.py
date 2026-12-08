@@ -374,9 +374,11 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     # The Taiwan store item the PS5 day or languages came from is a shop link too.
     if store_evidence and store_evidence["source_url"] not in playstation_urls:
         playstation_urls.append(store_evidence["source_url"])
-    # The software codes of the US eShop pages IGDB links today (nintendo_codes).
+    # The software codes of the US eShop pages IGDB links today, and of those the
+    # game's name leads to (nintendo_codes).
     code_reads = nintendo_codes.validated_state(
-        game, (previous or {}).get(nintendo_codes.FIELD) if code_state is _FROM_PREVIOUS else code_state, checked_at)
+        game, (previous or {}).get(nintendo_codes.FIELD) if code_state is _FROM_PREVIOUS else code_state, checked_at,
+        nintendo_codes.guesses(game, tracked_codes))
     languages = platform_language_support(game, tracked, language_registry)
     official_store.apply_languages(languages, store_evidence, confirmed_at)
     official_store.apply_switch_languages(languages, store, checked_at)
@@ -401,6 +403,18 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
             # Its price there, in yen (the owner, 2026-12-06: 「用日圓」).
             if code not in prices and (row := nintendo_japan.price(japan, code, checked_at)):
                 prices[code] = row
+    # Not sold in Japan either: the version's US eShop page, one IGDB links or the
+    # one its name leads to (the owner, 2026-12-08: 「任天堂 eShop（美國）」, Wish Upon
+    # A Llama), unless IGDB links a Taiwan or Hong Kong Nintendo page.
+    for code, link in nintendo_codes.store_links(code_reads).items():
+        if code in tracked_codes and code not in platform_urls and not local_page:
+            platform_urls[code] = link
+    # A PS5 version the Taiwan PlayStation Store does not have, or has not been
+    # checked for: the US store item IGDB links (the owner, 2026-12-08: 「PlayStation
+    # 商店（美國）」). Not when the Taiwan store has the item and it did not match:
+    # the link likely names another product.
+    if "PS5" in tracked_codes and "PS5" not in platform_urls and (link := official_store.us_store_link(game, store)):
+        platform_urls["PS5"] = link
     naming = names(game, registry=name_registry, previous=previous)
     naming = nintendo_official.official_name(game, products, naming) or naming
     result = {"id": "igdb:" + str(game["id"]), "igdb_id": game["id"],
@@ -451,6 +465,36 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     if lookup := previous_lookup(game, previous):
         result["steam_name_lookup"] = lookup
     return result
+
+
+# The receipt's 「30 天內上市」: a version without a shop page out within this many days.
+STORE_PAGE_SOON_DAYS = 30
+
+
+def store_page_summary(rows, today):
+    """Each published console version's shop on its game page, for the receipt
+    (the owner, 2026-12-08): per platform, the versions, those with no shop page
+    (the page links IGDB's instead), those of them out within
+    STORE_PAGE_SOON_DAYS, and those whose shop is a US store page."""
+    from .playstation import us_store_url as playstation_us_url
+    platforms = {code: {"version_count": 0, "without_store_count": 0, "without_store_soon_count": 0,
+                        "us_store_count": 0} for code in ("NS", "NS2", "PS5")}
+    for row in rows:
+        for code, counts in platforms.items():
+            if not any(platform.get("code") == code for platform in row.get("platforms", [])):
+                continue
+            counts["version_count"] += 1
+            link = (row.get("platform_urls") or {}).get(code) or row.get("playstation_url" if code == "PS5" else "nintendo_url")
+            if not link:
+                counts["without_store_count"] += 1
+                day = next((release.get("date") for release in (row.get("releases") or []) + (row.get("earlier_releases") or [])
+                            if release.get("platform") == code), None)
+                if day and 0 <= (date.fromisoformat(day) - today).days <= STORE_PAGE_SOON_DAYS:
+                    counts["without_store_soon_count"] += 1
+            elif (playstation_us_url({"websites": [{"url": link}]}) if code == "PS5"
+                  else nintendo_codes.us_store_page(link)):
+                counts["us_store_count"] += 1
+    return {"schema_version": 1, "platforms": platforms}
 
 
 _STEAM_APP = re.compile(r"^https://store\.steampowered\.com/app/([1-9][0-9]*)(?:/[^/?#]*)?/?$")

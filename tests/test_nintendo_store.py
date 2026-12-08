@@ -519,7 +519,8 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
         "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}}}}
     assert C.FIELD not in row and codes.urls == [PIXEL_US]
     assert status["nintendo_codes"] == {"source": C.SOURCE, "due_count": 1, "request_count": 1,
-                                        "outcomes": {"ok": 1}, "games_with_codes": 1, "games_with_languages": 0}
+                                        "outcomes": {"ok": 1}, "guess_outcomes": {}, "games_with_codes": 1,
+                                        "games_with_languages": 0}
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
     # A stored read that does not hold up fails the rebuild. (The reads only steer the matching;
     # what they found is the Taiwan evidence, checked on its own.)
@@ -535,6 +536,58 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert again.urls == [] and status["nintendo_codes"]["due_count"] == 0
     assert next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"][0]["region"] == "taiwan"
     assert master["games"]["igdb:1003"][C.FIELD]["links"][PIXEL_US]["checked_at"] == CHECKED
+
+
+PIXEL_GUESS = "https://www.nintendo.com/us/store/products/pixelheroscramble-plus-switch/"
+
+
+def test_a_version_sold_in_neither_taiwan_hong_kong_nor_japan_gets_its_us_eshop_page_by_name():
+    # Wish Upon A Llama (the owner, 2026-12-08): out on consoles the next day with only IGDB's
+    # page as its shop. Its US eShop page, by the game's name, is the shop.
+    games = [metaphor(), ocarina(), pixel()]
+    found = {"status": "ok", "codes": ["HACPBQ4FA"], "languages": {"HACPBQ4FA": ["English"]},
+             "titles": {"HACPBQ4FA": "PixelHeroScramble Plus"}, "days": {"HACPBQ4FA": "2026-11-29"}}
+    codes = Codes({PIXEL_GUESS: found})
+    (master, public, status), _ = collected(games=games, codes=codes)
+    rows = {row["igdb_id"]: row for row in public["games"]}
+    # Only the version with no other shop: the others' Hong Kong eShop pages came first.
+    assert codes.urls == [PIXEL_GUESS]
+    assert rows[1003]["platform_urls"] == {"NS": PIXEL_GUESS} and rows[1003]["nintendo_url"] is None
+    assert rows[1001]["platform_urls"] == {"NS2": METAPHOR_URL}
+    assert rows[1003]["platform_language_support"]["NS"]["region"] == "north_america"
+    assert status["nintendo_codes"]["guess_outcomes"] == {"ok": 1}
+    # The receipt: per platform, the versions with no shop page, those of them out within
+    # 30 days, and those whose shop is a US store page.
+    assert status["store_pages"] == {"schema_version": 1, "platforms": {
+        "NS": {"version_count": 1, "without_store_count": 0, "without_store_soon_count": 0, "us_store_count": 1},
+        "NS2": {"version_count": 2, "without_store_count": 0, "without_store_soon_count": 0, "us_store_count": 0},
+        "PS5": {"version_count": 0, "without_store_count": 0, "without_store_soon_count": 0, "us_store_count": 0}}}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # A stored read that does not hold up fails the rebuild.
+    bundle = deepcopy((master, public, status))
+    bundle[0]["games"]["igdb:1003"][C.FIELD]["links"][PIXEL_GUESS].update(codes=["BEEPBQ4FA"], languages={})
+    with pytest.raises(PublishError):
+        validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+    # The next day it is kept, not read again.
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    again = Codes()
+    (_, public, _), _ = collected(previous=master, checked_at=later, start=day, games=games, codes=again)
+    assert again.urls == [] and next(row for row in public["games"] if row["igdb_id"] == 1003)["platform_urls"] == {
+        "NS": PIXEL_GUESS}
+    # Another game at that address is not this one: no shop yet, looked for again the next day.
+    other = Codes({PIXEL_GUESS: {**found, "titles": {"HACPBQ4FA": "Pixel Party"}}})
+    (master, public, status), _ = collected(games=games, codes=other)
+    assert next(row for row in public["games"] if row["igdb_id"] == 1003)["platform_urls"] == {}
+    assert status["nintendo_codes"]["guess_outcomes"] == {"missing": 1}
+    assert status["store_pages"]["platforms"]["NS"] == {
+        "version_count": 1, "without_store_count": 1, "without_store_soon_count": 1, "us_store_count": 0}
+    again = Codes()
+    collected(previous=master, checked_at=later, start=day, games=games, codes=again)
+    assert again.urls == [PIXEL_GUESS]
+    # A Taiwan listing (Nintendo Taiwan's site search) is the shop instead: not looked for.
+    searched = Codes()
+    collected(games=games, codes=searched, search=Search())
+    assert searched.urls == []
 
 
 def test_the_us_eshops_languages_are_the_last_source_and_the_publisher_rebuilds_them():

@@ -1,4 +1,5 @@
 """Software codes from the US eShop pages IGDB links (nintendo_codes)."""
+from copy import deepcopy
 from datetime import date
 import json
 
@@ -92,7 +93,7 @@ def test_a_read_says_whether_the_page_answered():
                       requests.ConnectionError(), Response(text=page(), url="https://www.nintendo.com/us/store/"),
                       Response(text="x" * (C.MAX_BYTES + 1)))
     client = C.NintendoCodeClient(session, sleep=pauses.append)
-    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {}}
+    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {}, "titles": {}, "days": {}}
     assert client.read(HELA) == {"status": "missing", "codes": []}
     assert client.read(HELA) == {"status": "missing", "codes": []}
     assert client.read(HELA) == {"status": "unavailable", "codes": None}
@@ -172,7 +173,9 @@ def test_the_summary_counts_reads_and_games_with_codes():
     bare = C.merge(None, game(HELA, id=2), {HELA: read("ok", ["BEEPAA2RA"], {})}, CHECKED)
     assert C.summary(2, [read("ok", ["BEEPAA2RA"]), read("missing")], [state, bare, None], 2) == {
         "source": C.SOURCE, "due_count": 2, "request_count": 2, "outcomes": {"ok": 1, "missing": 1},
-        "games_with_codes": 2, "games_with_languages": 1}
+        "guess_outcomes": {}, "games_with_codes": 2, "games_with_languages": 1}
+    # The guessed pages' reads, as they counted (accept_guess).
+    assert C.summary(1, [read("missing")], [None], 1, [read("missing")])["guess_outcomes"] == {"missing": 1}
 
 
 # The US eShop's language names, as its pages list them (Super Mario Odyssey's 「Supported languages」).
@@ -184,18 +187,20 @@ HITMAN = ["Japanese", "English", "Spanish", "French", "German", "Italian", "Russ
 def test_the_pages_own_product_lists_its_languages():
     products = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA", "supportedLanguages": HITMAN},
                 {"urlKey": "other-switch", "productCode": "HACPAAAAA", "supportedLanguages": ["Korean"]}]
-    assert C.parse_product(page(products), HELA) == {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN}}
+    assert C.parse_product(page(products), HELA) == {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN},
+                                                     "titles": {}, "days": {}}
     # No list, an empty one or one that does not hold up: the code alone.
     for value in (None, [], "English", ["English", 3], ["x" * 61], ["English"] * (C.MAX_LANGUAGES + 1)):
         product = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA", "supportedLanguages": value}]
-        assert C.parse_product(page(product), HELA) == {"codes": ["BEEPAA2RA"], "languages": {}}
+        assert C.parse_product(page(product), HELA) == {"codes": ["BEEPAA2RA"], "languages": {}, "titles": {}, "days": {}}
     # Names once each, as the page gives them.
     product = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA",
                 "supportedLanguages": [" English ", "English", "French"]}]
     assert C.parse_product(page(product), HELA)["languages"] == {"BEEPAA2RA": ["English", "French"]}
     assert C.parse_product("<html></html>", HELA) is None
     client = C.NintendoCodeClient(Session(Response(text=page(products))), sleep=lambda _: None)
-    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN}}
+    assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN},
+                                 "titles": {}, "days": {}}
 
 
 def test_a_page_read_before_languages_were_kept_is_read_once_more_and_keeps_its_code():
@@ -296,3 +301,145 @@ def test_pages_that_disagree_or_list_nothing_leave_the_version_unknown():
     # A version the game does not have is left alone.
     languages = {"NS2": unknown()}
     assert C.apply_languages(languages, links_state((HELA, ["HACPAA2RA"], {"HACPAA2RA": ["English"]}))) == []
+
+
+# A version sold in neither Taiwan, Hong Kong nor Japan (the owner, 2026-12-08,
+# Wish Upon A Llama): its US eShop page by the game's name.
+LLAMA = "https://www.nintendo.com/us/store/products/wish-upon-a-llama-switch/"
+LLAMA_2 = "https://www.nintendo.com/us/store/products/wish-upon-a-llama-switch-2/"
+LLAMA_EDITION = "https://www.nintendo.com/us/store/products/wish-upon-a-llama-nintendo-switch-2-edition-switch-2/"
+
+
+def llama(*urls, **changes):
+    return {"id": 7, "name": "Wish Upon A Llama", "websites": [{"url": url} for url in urls], **changes}
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Wish Upon A Llama", "wish-upon-a-llama"),
+    ("Hela: of Mice & Magic", "hela-of-mice-and-magic"),
+    ("CARD&CASINO", "card-and-casino"),
+    ("EQ+", "eq-plus"),
+    ("Pokémon Legends: Arceus", "pokemon-legends-arceus"),
+    ("Luigi's Mansion 3", "luigis-mansion-3"),
+    ("Luigi’s Mansion 3", "luigis-mansion-3"),
+    ("Manalia Notes -A memory of innocence- ", "manalia-notes-a-memory-of-innocence"),
+    ("Metaphor: ReFantazio™", "metaphor-refantazio"),
+    ("ドラゴンクエスト", ""), (None, ""),
+])
+def test_a_name_gives_the_us_eshops_address_words(name, expected):
+    assert C.slug(name) == expected
+
+
+def test_the_versions_guessed_pages_only_when_igdb_links_no_nintendo_page():
+    assert C.guesses(llama(), ("NS",)) == {LLAMA: "NS"}
+    assert C.guesses(llama(), ("NS2",)) == {LLAMA_2: "NS2"}
+    # On both: a Switch 2 version may be a Switch 2 Edition.
+    assert C.guesses(llama(), ("NS", "NS2")) == {LLAMA: "NS", LLAMA_2: "NS2", LLAMA_EDITION: "NS2"}
+    assert C.guesses(llama(), ("PS5",)) == {} and C.guesses(llama(name="ドラゴン"), ("NS",)) == {}
+    # IGDB links a Nintendo page (any region): that page is the game's, nothing is guessed.
+    for url in (HELA, "https://www.nintendo.com/jp/titles/70010000000001", "https://www.nintendo.co.jp/titles/1",
+                "https://ec.nintendo.com/HK/zh/titles/70010000000001", "https://www.nintendo.com.hk/software/switch/"):
+        assert C.guesses(llama(url), ("NS",)) == {}
+    assert C.guesses(llama("https://store.steampowered.com/app/2262630/"), ("NS",)) == {LLAMA: "NS"}
+    assert C.links(llama(), {LLAMA: "NS"}) == [LLAMA] and C.links(game(HELA), {LLAMA: "NS"}) == [HELA, LLAMA]
+
+
+def test_a_page_gives_its_products_name_and_day():
+    product = [{"urlKey": "wish-upon-a-llama-switch", "productCode": "HACPBLLMA", "name": " Wish Upon  a Llama ",
+                "releaseDate": "2026-12-09T00:00:00.000Z"}]
+    found = C.parse_product(page(product), LLAMA)
+    assert (found["titles"], found["days"]) == ({"HACPBLLMA": "Wish Upon a Llama"}, {"HACPBLLMA": "2026-12-09"})
+    for value in (None, "", "soon", "2026-13-01T00:00:00.000Z", 20261209):
+        product[0]["releaseDate"] = value
+        assert C.parse_product(page(product), LLAMA)["days"] == {}
+
+
+def ok(code, title=None, day=None):
+    return {"status": "ok", "codes": [code], "languages": {}, "titles": {code: title} if title else {},
+            "days": {code: day} if day else {}}
+
+
+def test_a_guessed_page_counts_only_when_its_product_is_the_games_version():
+    day, today = date(2026, 12, 9), date(2026, 12, 8)
+    good = ok("HACPBLLMA", "Wish Upon a Llama", "2026-12-09")
+    assert C.accept_guess(good, llama(), "NS", day, today) == good
+    # No name or day on the page: its address alone.
+    assert C.accept_guess(ok("HACPBLLMA"), llama(), "NS", day, today)["status"] == "ok"
+    missing = {"status": "missing", "codes": []}
+    # Another game with the same name, out years before: not this one.
+    assert C.accept_guess(ok("HACPBLLMA", "Wish Upon a Llama", "2019-03-01"), llama(), "NS", day, today) == missing
+    assert C.accept_guess(ok("HACPBLLMA", "Wish Upon a Llama", "2019-03-01"), llama(), "NS", None, today) == missing
+    assert C.accept_guess(ok("HACPBLLMA", "Wish Upon a Llama", "2027-06-01"), llama(), "NS", None, today)["status"] == "ok"
+    # Another title at that address.
+    assert C.accept_guess(ok("HACPBLLMA", "Llama Party Deluxe"), llama(), "NS", day, today) == missing
+    # The other hardware's product.
+    assert C.accept_guess(ok("BEEPBLLMA", "Wish Upon a Llama"), llama(), "NS", day, today) == missing
+    assert C.accept_guess(ok("HACPBLLMA", "Wish Upon a Llama"), llama(), "NS2", day, today) == missing
+    # A Switch 2 Edition is the game's Switch 2 version; an alias names the game too.
+    edition = ok("BEEPBLLMA", "Wish Upon a Llama - Nintendo Switch 2 Edition")
+    assert C.accept_guess(edition, llama(), "NS2", day, today) == edition
+    aliased = llama(name="Wish Upon A Llama: Starry Night", alternative_names=[{"name": "Wish Upon A Llama"}])
+    assert C.accept_guess(good, aliased, "NS", day, today) == good
+    # No answer stays no answer.
+    assert C.accept_guess({"status": "unavailable", "codes": None}, llama(), "NS", day, today)["status"] == "unavailable"
+    # A DLC's page has no full game's code: no product there.
+    dlc = [{"urlKey": "wish-upon-a-llama-switch", "productCode": "HACMBLLMA", "name": "Wish Upon a Llama"}]
+    assert C.NintendoCodeClient(Session(Response(text=page(dlc), url=LLAMA)), sleep=lambda _: None).read(LLAMA) == missing
+
+
+def test_a_guessed_page_is_looked_for_until_a_month_after_its_versions_day():
+    raw, guessed = llama(), {LLAMA: "NS"}
+    day = date(2026, 12, 9)
+    # New: read at once, whenever the day is.
+    for days in ({"NS": day}, {"NS": None}, {"NS": date(2027, 6, 1)}):
+        assert C.due_links(raw, None, date(2026, 12, 8), guessed, days) == [LLAMA]
+    # Not looked for (another shop): not read.
+    assert C.due_links(raw, None, date(2026, 12, 8), {}, {"NS": day}) == []
+    nothing = C.merge(None, raw, {LLAMA: {"status": "missing", "codes": []}}, CHECKED, guessed)
+    assert nothing == {"igdb_id": 7, "links": {LLAMA: {"codes": [], "languages": {}, "checked_at": CHECKED,
+                                                       "attempted_at": CHECKED}}}
+    assert C.validated_state(raw, nothing, CHECKED, guessed) == nothing and C.validated_state(raw, nothing, CHECKED) is None
+    checked = date(2026, 12, 5)
+    # Within 14 days of the day: daily, also after it, until 30 days after.
+    assert C.due_links(raw, nothing, checked, guessed, {"NS": day}) == []
+    assert C.due_links(raw, nothing, date(2026, 12, 6), guessed, {"NS": day}) == [LLAMA]
+    assert C.due_links(raw, nothing, date(2027, 1, 8), guessed, {"NS": day}) == [LLAMA]
+    assert C.due_links(raw, nothing, date(2027, 1, 9), guessed, {"NS": day}) == []
+    # Further away, or with no day: every 3 days.
+    for days in ({"NS": date(2027, 6, 1)}, {"NS": None}):
+        assert C.due_links(raw, nothing, date(2026, 12, 7), guessed, days) == []
+        assert C.due_links(raw, nothing, date(2026, 12, 8), guessed, days) == [LLAMA]
+    # No answer: the next day.
+    failed = C.merge(nothing, raw, {LLAMA: {"status": "unavailable", "codes": None}}, "2026-12-06T00:30:00Z", guessed)
+    assert C.due_links(raw, failed, date(2026, 12, 6), guessed, {"NS": date(2027, 6, 1)}) == []
+    assert C.due_links(raw, failed, date(2026, 12, 7), guessed, {"NS": date(2027, 6, 1)}) == [LLAMA]
+    # Found, with its languages: kept, not read again.
+    found = C.merge(nothing, raw, {LLAMA: read("ok", ["HACPBLLMA"])}, "2026-12-06T00:30:00Z", guessed)
+    assert C.due_links(raw, found, date(2026, 12, 7), guessed, {"NS": day}) == []
+    assert C.codes(found) == {"BLLMA"} and C.store_links(found) == {"NS": LLAMA}
+
+
+def test_the_versions_store_page_is_the_first_page_with_its_hardware():
+    raw = game(HELA, name="Hela")
+    state = {"igdb_id": 1, "links": {
+        HELA: {"codes": ["BEEPAA2RA"], "languages": {}, "checked_at": CHECKED, "attempted_at": CHECKED},
+        LLAMA: {"codes": ["HACPAA2RB"], "languages": {}, "checked_at": CHECKED, "attempted_at": CHECKED},
+        LLAMA_2: {"codes": ["BEEPAA2RC"], "languages": {}, "checked_at": CHECKED, "attempted_at": CHECKED},
+        LLAMA_EDITION: {"codes": [], "languages": {}, "checked_at": CHECKED, "attempted_at": CHECKED}}}
+    assert C.store_links(state) == {"NS2": HELA, "NS": LLAMA}
+    assert C.store_links(None) == {} and C.validated_state(raw, state, CHECKED)["links"] == {HELA: state["links"][HELA]}
+    assert C.us_store_page(LLAMA) and C.us_store_page("https://nintendo.com/us/store/products/x-switch")
+    assert not any(C.us_store_page(url) for url in ("https://www.nintendo.com/games/detail/x-switch/",
+                                                     "https://www.nintendo.com/en-gb/Games/x.html",
+                                                     "http://www.nintendo.com/us/store/products/x-switch/", None))
+
+
+def test_a_stored_guessed_page_must_hold_its_versions_product():
+    guessed = {LLAMA: "NS", LLAMA_2: "NS2"}
+    state = C.merge(None, llama(), {LLAMA: read("ok", ["HACPBLLMA"]), LLAMA_2: read("ok", ["BEEPBLLMA"])},
+                    CHECKED, guessed)
+    assert C.validated_state(llama(), state, CHECKED, guessed) == state
+    forged = deepcopy(state)
+    forged["links"][LLAMA]["codes"] = ["BEEPBLLMA"]
+    forged["links"][LLAMA]["languages"] = {}
+    assert C.validated_state(llama(), forged, CHECKED, guessed)["links"] == {LLAMA_2: state["links"][LLAMA_2]}
