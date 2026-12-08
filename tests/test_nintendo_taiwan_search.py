@@ -20,8 +20,8 @@ def by_nsuid(entries):
 def test_the_products_in_the_schedules_shape_with_their_languages():
     entries = Q.parse_items(ITEMS)
     found = by_nsuid(entries)
-    assert found[PIXEL] == {"platform": "NS", "title": "像素英雄大混戰 Plus", "date": "2026-11-30", "nsuid": PIXEL,
-                            "publisher": "oneoreight", "section": "search", "chinese": False,
+    assert found[PIXEL] == {"platform": "NS", "title": "像素英雄大混戰 Plus", "date": "2026-11-30", "undecided": False,
+                            "nsuid": PIXEL, "publisher": "oneoreight", "section": "search", "chinese": False,
                             "languages": ["en", "ja", "zh-Hans", "zh-Hant"], "code": "BQ4FA"}
     assert (found[METAPHOR]["platform"], found[METAPHOR]["date"]) == ("NS2", "2026-11-12")
     # The earlier of the 盒裝版 and 下載版 days, not the later "release" day; a list of one script stays as it is.
@@ -29,8 +29,9 @@ def test_the_products_in_the_schedules_shape_with_their_languages():
     # A Switch 2 Edition is a Switch 2 product, with the Switch game's code.
     assert (found["70010000099368"]["platform"], found["70010000099368"]["code"]) == ("NS2", "ALZLA")
     assert found[POKEMON]["code"] == "ALZLA"
-    # A day not set yet (a month) is no day; a stamp's own calendar day counts, not its time.
-    assert found["70010000133760"]["date"] is None
+    # A day not set yet (a month) is no day, and the site says so (undecided, 2026-12-07);
+    # a stamp's own calendar day counts, not its time.
+    assert (found["70010000133760"]["date"], found["70010000133760"]["undecided"]) == (None, True)
     disney = next(entry for entry in entries if entry["title"].startswith("迪士尼奇幻島"))
     assert disney["date"] == "2023-07-28" and disney["title"] == "迪士尼奇幻島：米奇與好朋友大冒險"
     # A demo is not a game on sale.

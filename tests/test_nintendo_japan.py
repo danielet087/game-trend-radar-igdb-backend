@@ -249,7 +249,7 @@ def test_a_stored_state_that_does_not_hold_up_is_none(changes):
     assert J.validated_state(game(), {**state(NS=entry()), **changes}, CHECKED) is None
 
 
-def test_stored_days_are_checked_and_used_only_while_current():
+def test_stored_days_are_checked_and_stand_until_a_lookup_answers_without_them():
     raw = game()
     assert J.validated_state(raw, state(NS=entry(), PS5=entry()), CHECKED) == state(NS=entry())
     assert J.validated_state(raw, state(NS=entry()), CHECKED, tracked=("NS2",)) == state()
@@ -260,7 +260,10 @@ def test_stored_days_are_checked_and_used_only_while_current():
         assert "NS" not in J.validated_state(raw, state(NS=bad), CHECKED)
     stored = state(NS=entry())
     assert J.current(stored, "NS", "2026-12-19T00:30:00Z")[0]["date"] == "2027-01-14"
-    assert J.current(stored, "NS", "2026-12-19T00:30:01Z") == (None, None)
+    # However long lookups go unanswered, the product found stands (2026-12-07:
+    # 「有主機頁之後一直追主機頁」); before 2026-12-08 it lapsed after 14 days.
+    assert J.current(stored, "NS", "2027-01-10T00:30:01Z") == (entry()["product"], CHECKED)
+    assert J.current(stored, "NS", "2026-12-05T00:29:59Z") == (None, None)
     released = state(NS=entry(day="2026-07-30"))
     assert J.current(released, "NS", "2027-06-01T00:00:00Z")[1] == CHECKED
 
@@ -291,9 +294,13 @@ def test_japans_day_replaces_igdbs_and_a_taiwan_day_still_comes_first():
     assert [(r["platform"], r["date"], r["region"], r["source_date"]) for r in row["releases"]] == [
         ("NS", "2027-01-14", "japan", "2026-12-27"), ("NS2", "2027-01-21", "japan", "2026-12-27")]
     assert row[J.FIELD]["NS"] == entry()
-    # Two weeks without a new answer: IGDB's day again.
-    stale = normalize_game(raw, START, END, "2026-12-19T00:30:01Z", japan_state=state(NS=entry()))
-    assert [(r["platform"], r["region"]) for r in stale["releases"]] == [("NS", "worldwide"), ("NS2", "worldwide")]
+    # Weeks without a new answer: Japan's day still stands (2026-12-07: 「有主機頁之後
+    # 一直追主機頁」); only a lookup that answers without the product takes it away.
+    stale = normalize_game(raw, START, END, "2026-12-26T00:30:01Z", japan_state=state(NS=entry()))
+    assert [(r["platform"], r["region"]) for r in stale["releases"]] == [("NS", "japan"), ("NS2", "worldwide")]
+    gone = J.merge(state(NS=entry()), raw, {"status": "ok", "found": {}}, "2026-12-26T00:30:01Z")
+    dropped = normalize_game(raw, START, END, "2026-12-26T00:30:01Z", japan_state=gone)
+    assert [(r["platform"], r["region"]) for r in dropped["releases"]] == [("NS", "worldwide"), ("NS2", "worldwide")]
     # A Japan day before the calendar's first day takes the version off the calendar.
     early = normalize_game(raw, START, END, CHECKED, japan_state=state(NS=entry(day="2026-07-30"),
                                                                        NS2=entry(day="2026-07-30")))
@@ -445,14 +452,16 @@ def test_japans_player_counts_say_whether_a_switch_version_plays_together():
                                  "wireless_players": players["wireless"], "online_players": players["online"],
                                  "source": "Nintendo 日本 eShop", "source_url": url, "checked_at": CHECKED}}
     together = {"local": 1, "wireless": None, "online": 4}
-    # Online alone without a console count, no counts, no eShop page, an untracked or stale version: nothing.
+    # Online alone without a console count, no counts, no eShop page, an untracked version: nothing.
     for japan, tracked in ((state(NS2=entry(day="2026-12-08", players={"local": None, "wireless": None, "online": 1})), ("NS2",)),
                            (state(NS2=entry(day="2026-12-08")), ("NS2",)),
                            (state(NS2=entry(day="2026-12-08", nsuid=None, players=together)), ("NS2",)),
                            (state(NS2=entry(day="2026-12-08", players=together)), ("NS",)),
-                           (state(NS2=entry(day="2027-03-01", confirmed="2026-11-01T00:30:00Z", players=together)), ("NS2",)),
                            (None, ("NS2",))):
         assert J.play_modes(japan, CHECKED, tracked) == {}
+    # A product found weeks ago still stands.
+    old = state(NS2=entry(day="2027-03-01", confirmed="2026-11-01T00:30:00Z", players=together))
+    assert J.play_modes(old, CHECKED, ("NS2",))["NS2"]["checked_at"] == "2026-11-01T00:30:00Z"
 
 
 def yen(final=297000, regular=297000, ends=None, status="unreleased"):

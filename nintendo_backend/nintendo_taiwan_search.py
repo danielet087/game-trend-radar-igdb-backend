@@ -106,6 +106,9 @@ def parse_items(items):
         nsuid = item.get("nsuid")
         publisher = item.get("publisher")
         result.append({"platform": platform, "title": title, "date": release_day(item),
+                       # The site says the day is not set (a product on sale whose
+                       # data carries no day is not undecided).
+                       "undecided": bool(item.get("releaseDateUndecided")),
                        "nsuid": nsuid if isinstance(nsuid, str) and _NSUID.fullmatch(nsuid) else None,
                        "publisher": " ".join(publisher.split())[:240] if isinstance(publisher, str) else "",
                        "section": SECTION, "chinese": False, "languages": languages(item.get("supportedLanguages")),

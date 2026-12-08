@@ -87,11 +87,18 @@ def test_state_is_bound_to_the_game_and_to_an_item_igdb_still_links():
     assert S.validated_state(game(), state(outcome="maybe"), CHECKED) is None
 
 
-def test_evidence_stays_current_for_14_days_or_for_good_once_confirmed_after_release():
+def test_evidence_stands_until_the_store_answers_without_the_item():
     current = S.validated_state(game(), state(confirmed="2026-09-20T03:00:00Z", checked="2026-09-20T03:00:00Z"), CHECKED)
     assert S.current_evidence(current, CHECKED)[0] is not None
-    stale = S.validated_state(game(), state(confirmed="2026-09-19T02:00:00Z", checked="2026-09-19T02:00:00Z"), CHECKED)
-    assert S.current_evidence(stale, CHECKED) == (None, None)
+    # However long checks go unanswered (2026-12-07: 「有主機頁之後一直追主機頁」);
+    # before 2026-12-08 it lapsed after 14 days.
+    old = S.validated_state(game(), state(confirmed="2026-09-19T02:00:00Z", checked="2026-09-19T02:00:00Z"), CHECKED)
+    assert S.current_evidence(old, CHECKED)[1] == "2026-09-19T02:00:00Z"
+    # The store answers without it: gone (merge).
+    answered = S.merge(old, game(), {"taiwan": {"outcome": "unconfirmed", "listed": True}}, CHECKED)
+    assert S.current_evidence(answered, CHECKED) == (None, None)
+    unanswered = S.merge(old, game(), {"taiwan": {"outcome": "budget_exhausted"}}, CHECKED)
+    assert S.current_evidence(unanswered, CHECKED)[1] == "2026-09-19T02:00:00Z"
     released = state(confirmed="2027-03-02T02:00:00Z", checked="2027-03-02T02:00:00Z")
     later = "2027-06-01T00:00:00Z"
     assert S.current_evidence(S.validated_state(game(), released, later), later)[1] == "2027-03-02T02:00:00Z"
@@ -189,10 +196,10 @@ def test_normalized_game_puts_the_taiwan_store_day_first_inside_the_window_only(
     outside = state(evidence=evidence(date="2027-10-05", release_time_utc="2027-10-04T16:00:00Z"))
     late = normalize_game(game(), START, END, CHECKED, store_state=outside)
     assert late["releases"] == [] and late["calendar_eligible"] is False
-    # Once stale, IGDB's day is back.
+    # A store page found weeks ago still gives the day (2026-12-07).
     old = "2026-09-01T00:00:00Z"
     stale = normalize_game(game(), START, END, CHECKED, store_state=state(confirmed=old, checked=old))
-    assert stale["releases"][0]["source"] == "IGDB" and stale["playstation_url"] is None
+    assert stale["releases"][0]["source"] == "official_registry" and stale["playstation_url"] == PUBLIC
 
 
 def test_without_ps5_a_store_state_is_dropped_and_the_master_copy_is_what_counts():
@@ -339,8 +346,10 @@ def test_the_demo_and_early_edition_are_published_while_the_product_is_current()
         "currency": "TWD", "free": False, "final_cents": 213600, "status": "preorder", "source": S.SOURCE_NAME,
         "source_url": early()["source_url"], "checked_at": CHECKED, "original_cents": 267000, "discount_pct": 20,
         "discount_ends_at": "2026-10-10T15:59:00Z"}
-    stale = "2026-10-19T03:00:01Z"
-    assert S.platform_demos(current, stale) == {} and S.platform_early_access(current, stale) == {}
+    # Weeks later without another answer, the product's demo and edition stand.
+    later = "2026-10-19T03:00:01Z"
+    assert S.platform_demos(current, later)["PS5"]["checked_at"] == CHECKED
+    assert S.platform_early_access(current, later)["PS5"]["checked_at"] == CHECKED
     assert S.platform_demos(state(), CHECKED) == {} and S.platform_early_access(None, CHECKED) == {}
     row = normalize_game(game(), START, END, CHECKED, store_state=current)
     assert row["platform_demos"]["PS5"]["released_at"] == "2027-02-14T16:00:00Z"
@@ -526,12 +535,13 @@ def test_a_ps5_version_its_store_lists_without_a_day_leaves_the_calendar_for_日
         "official_source_name": "PlayStation Store 台灣", "official_verified_at": CHECKED, "official_product_id": None,
         "official_concept_id": "10008772"}]
     assert row["platform_urls"]["PS5"] == CONCEPT_PAGE
-    # No store page (or one no longer current): IGDB's day, as before.
+    # No store page: IGDB's day, as before.
     row = normalize_game(raw, START, END, CHECKED)
     assert [(item["platform"], item["date"]) for item in row["releases"]] == [("NS2", "2027-04-22"), ("PS5", "2027-04-22")]
     assert row["undated_releases"] == []
+    # Weeks without another answer: still 日期未定, not IGDB's day (2026-12-07).
     late = "2026-10-20T03:00:00Z"
-    assert normalize_game(raw, START, END, late, store_state=store)["undated_releases"] == []
+    assert normalize_game(raw, START, END, late, store_state=store)["undated_releases"][0]["platform"] == "PS5"
     # A PS5-only game the store lists without a day has no day on the calendar.
     alone = game(websites=[{"url": "https://store.playstation.com/en-us/concept/10008772"}])
     row = normalize_game(alone, START, END, CHECKED, store_state={**store, "name_en": "A game"})

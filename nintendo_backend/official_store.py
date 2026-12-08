@@ -21,11 +21,14 @@ worldwide PS5 day, its PS5 languages fill the version and its page becomes the
 PS5 shop link.
 
 The verified result is kept per game in the full master, so the publisher's
-rebuild reaches the same rows. It is used only while it is current: confirmed
-within MAX_AGE, or confirmed on or after its own release day. Games keep being
-checked on a cadence (is_due) whether or not the store has them yet. Reviewed
-repository registries stay link and language sources only: a snapshot of a
-date can go stale, a store that is checked again cannot.
+rebuild reaches the same rows. Once a store page is found it is followed (the
+owner, 2026-12-07: 「如果有主機頁 ... 之後就持續追蹤主機頁 IGDB 就不會去看了」): its
+result stands until the store answers otherwise, however long a check goes
+unanswered (an error, the request budget, a rate limit); only a store that
+answers without the item takes it away. Games keep being checked on a cadence
+(is_due) whether or not the store has them yet. Reviewed repository registries
+stay link and language sources only: a snapshot of a date can go stale, a store
+that is checked again cannot.
 """
 from __future__ import annotations
 
@@ -45,7 +48,6 @@ FIELD = "official_store"
 # (2026-12-05), then IGDB's platform day in Taiwan time.
 RELEASE_DATE_POLICY = "taiwan_store_then_nintendo_japan_then_igdb_taipei_v2"
 SOURCE_NAME = "PlayStation Store 台灣"
-MAX_AGE = timedelta(days=14)
 FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
 # A game's prices are read for all its versions together (the owner, 2026-12-06:
 # 「以最新平台一個月後 就刪掉遊戲價格」, 「從NS2平台被抓到要準備上市的時候 之前舊平台價格就要開始追蹤」):
@@ -107,6 +109,7 @@ ANSWERS = {"confirmed", "unconfirmed", "no_url"}
 OUTCOMES = ANSWERS | {"unavailable", "rate_limited", "budget_exhausted"}
 EVIDENCE_TYPES = {"official_product_languages", "official_chinese_unspecified", "official_concept_release_time"}
 NINTENDO_PLATFORMS = ("NS", "NS2")
+MATCH_BASES = ("code", "name")
 NINTENDO_OUTCOMES = {"confirmed", "unconfirmed", "unavailable", "rate_limited"}
 # A matched product's Hong Kong eShop page is read for its languages every 3
 # days until the platform's release day, weekly after it; the list is shown
@@ -123,6 +126,10 @@ _CHINESE = {"zh", "zh-Hant", "zh-Hans"}
 # The Taiwan pages that give a Switch or Switch 2 game's Taiwan day.
 SWITCH_SOURCES = {nintendo_taiwan.LIST_URL: {"on_sale", "upcoming"}, nintendo_schedule.TW_URL: {"schedule"},
                   nintendo_taiwan_search.SEARCH_URL: {nintendo_taiwan_search.SECTION}}
+# The Taiwan pages that say a Switch or Switch 2 game has no day yet: the
+# schedule's 發售日未定 and the site search's releaseDateUndecided (the owner,
+# 2026-12-07: 「如果有主機頁 但主機頁沒有 公布日期 就表示日期未定」).
+SWITCH_UNDATED_SOURCES = (nintendo_schedule.TW_URL, nintendo_taiwan_search.SEARCH_URL)
 
 
 def _stamp(value):
@@ -342,7 +349,10 @@ def _nsuid(value):
 
 
 def valid_switch_evidence(value):
-    """A Taiwan page entry's Taiwan day (the software list, or the schedule), normalized; None when anything is off."""
+    """A Taiwan page entry's Taiwan day (the software list, the schedule or the
+    site search), normalized; None when anything is off. An entry the schedule
+    or the search lists without a day (SWITCH_UNDATED_SOURCES) has no date and
+    release_status "undated"."""
     if (not isinstance(value, dict) or value.get("region") != "taiwan"
             or value.get("source_url") not in SWITCH_SOURCES
             or not isinstance(value.get("title"), str) or not 0 < len(value["title"].strip()) <= 240
@@ -350,12 +360,19 @@ def valid_switch_evidence(value):
             or (value["chinese"] and value["source_url"] != nintendo_taiwan.LIST_URL)
             or (value.get("nsuid") is not None and not _nsuid(value["nsuid"]))):
         return None
+    fields = ("region", "source_url", "title", "date", "nsuid", "chinese", "section")
+    if value.get("release_status") == "undated":
+        if value.get("date") is not None or value["source_url"] not in SWITCH_UNDATED_SOURCES:
+            return None
+        return {**{key: value[key] for key in fields}, "release_status": "undated"}
+    if value.get("release_status") is not None:
+        return None
     try:
         if date.fromisoformat(value.get("date")).isoformat() != value["date"]:
             return None
     except (TypeError, ValueError):
         return None
-    return {key: value[key] for key in ("region", "source_url", "title", "date", "nsuid", "chinese", "section")}
+    return {key: value[key] for key in fields}
 
 
 def valid_product(value):
@@ -369,8 +386,13 @@ def valid_product(value):
     for field in ("tw_title", "hk_title"):
         if value.get(field) is not None and value[field] not in titles:
             return None
-    return {"nsuid": value["nsuid"], "titles": list(titles), "tw_title": value.get("tw_title"),
-            "hk_title": value.get("hk_title"), "matched_at": value["matched_at"]}
+    result = {"nsuid": value["nsuid"], "titles": list(titles), "tw_title": value.get("tw_title"),
+              "hk_title": value.get("hk_title"), "matched_at": value["matched_at"]}
+    # How it was matched (by software code or by name); products matched before
+    # 2026-12-08 do not say.
+    if value.get("matched_by") in MATCH_BASES:
+        result["matched_by"] = value["matched_by"]
+    return result
 
 
 def valid_switch_languages(value):
@@ -435,14 +457,15 @@ def _validated_switch(entry, now, platform="NS"):
 
 
 def current_evidence(state, checked_at, platform="PS5"):
-    """Evidence still current enough to come before IGDB, with its confirmation time."""
+    """The version's store page evidence, which comes before IGDB, with its
+    confirmation time. It stands until the store answers without the item
+    (merge, merge_nintendo), however old (the owner, 2026-12-07: 「有主機頁之後
+    一直追主機頁」); before 2026-12-08 it lapsed after 14 days."""
     entry = (state or {}).get(platform) or {}
     evidence, confirmed, now = entry.get("evidence"), _stamp(entry.get("confirmed_at")), _stamp(checked_at)
-    if not evidence or not confirmed or not now:
+    if not evidence or not confirmed or not now or confirmed > now:
         return None, None
-    release = date.fromisoformat(evidence["date"]) if evidence["date"] else None
-    final = release is not None and confirmed.astimezone(TAIPEI).date() >= release
-    return (evidence, entry["confirmed_at"]) if final or now - confirmed <= MAX_AGE else (None, None)
+    return evidence, entry["confirmed_at"]
 
 
 def taiwan_release(evidence, confirmed_at, igdb_record=None, platform="PS5"):
@@ -475,16 +498,31 @@ def taiwan_release(evidence, confirmed_at, igdb_record=None, platform="PS5"):
             "official_release_time_utc": evidence["release_time_utc"] if sony else None}
 
 
+# Nintendo Taiwan's word for a game without a day (store_release_type).
+SWITCH_UNDATED_TYPE = "UNDECIDED"
+
+
 def undated_release(evidence, confirmed_at, platform="PS5"):
-    """The public mark for a PS5 version its Taiwan store page lists without a day
-    (the site shows 日期未定, never IGDB's day), or None."""
-    if platform != "PS5" or not evidence or evidence.get("release_status") != "undated":
+    """The public mark for a version its Taiwan store page lists without a day
+    (the site shows 日期未定, never IGDB's day), or None: a PS5 version on the
+    Taiwan PlayStation Store (2026-12-06), an NS/NS2 one under Nintendo Taiwan's
+    發售日未定 or marked undecided by its site search (2026-12-07)."""
+    if not evidence or evidence.get("release_status") != "undated":
         return None
+    if platform == "PS5":
+        return {"platform": platform, "precision": "undated", "region": "taiwan", "source": "official_registry",
+                "date_basis": "taiwan_store_undated", "store_release_type": evidence["store_release_type"],
+                "official_source_url": evidence["source_url"], "official_source_name": SOURCE_NAME,
+                "official_verified_at": confirmed_at, "official_product_id": evidence["product_id"],
+                "official_concept_id": evidence["concept_id"]}
+    url = evidence["source_url"]
+    if url == nintendo_taiwan_search.SEARCH_URL:
+        # The site's search for the product's title shows it.
+        url = nintendo_taiwan_search.page_url(evidence["title"])
     return {"platform": platform, "precision": "undated", "region": "taiwan", "source": "official_registry",
-            "date_basis": "taiwan_store_undated", "store_release_type": evidence["store_release_type"],
-            "official_source_url": evidence["source_url"], "official_source_name": SOURCE_NAME,
-            "official_verified_at": confirmed_at, "official_product_id": evidence["product_id"],
-            "official_concept_id": evidence["concept_id"]}
+            "date_basis": "taiwan_official_undated", "store_release_type": SWITCH_UNDATED_TYPE,
+            "official_source_url": url, "official_source_name": nintendo_taiwan.SOURCE_NAME,
+            "official_verified_at": confirmed_at, "official_product_id": None, "official_concept_id": None}
 
 
 def current_languages(state, platform, checked_at):
@@ -770,17 +808,21 @@ def merge_nintendo(state, game, platform, read, product, checked_at):
     """The game's next state for one Nintendo platform from today's pages (or None: nothing to keep).
 
     read: {"taiwan": the Taiwan pages read today, "status": "ok" when any page
-    was read, else why not}. product: today's matched product
-    (nintendo_official.products row) or None.
+    was read, else why not}. product: today's product for the version
+    (nintendo_official.products row, the one already bound to it when a page
+    lists it: nintendo_official.follow), with how it was matched (matched_by),
+    or None.
 
-    A Taiwan day on a matched product confirms it. A Taiwan page that was read
-    and no longer lists the game drops the earlier day, unless that was
-    confirmed on or after the release day (the pages later leave games out); a
-    page that could not be read keeps it. A matched eShop product replaces the
-    stored one; without a match the stored product stays, as the schedules
-    drop past months. Nintendo Taiwan's language list for the product is
-    replaced when the site search was read today and the product matched (by
-    nothing when the search does not list it); otherwise it stays with its product.
+    A Taiwan day on the product confirms it; so does a Taiwan page that lists it
+    without a day (the schedule's 發售日未定, the search's undecided mark), as a
+    day not set yet. A Taiwan page that was read and no longer lists the game
+    drops the earlier day, unless that was confirmed on or after the release
+    day (the pages later leave games out); a page that could not be read keeps
+    it. A product passed replaces the stored one; without one the stored
+    product stays, as the schedules drop past months. Nintendo Taiwan's language
+    list for the product is replaced when the site search was read today and the
+    product matched (by nothing when the search does not list it); otherwise it
+    stays with its product.
     """
     previous = (state or {}).get(platform) or {}
     if read.get("status") != "ok":
@@ -806,10 +848,13 @@ def merge_nintendo(state, game, platform, read, product, checked_at):
             titles = list(dict.fromkeys(product["titles"] + (bound["titles"] if same_product else [])))[:10]
             tw_title = product.get("tw_title") or (bound.get("tw_title") if same_product else None)
             hk_title = product.get("hk_title") or (bound.get("hk_title") if same_product else None)
+            basis = (product["matched_by"] if product.get("matched_by") in MATCH_BASES
+                     else bound.get("matched_by") if same_product else None)
             bound = {"nsuid": product["nsuid"], "titles": titles,
                      "tw_title": tw_title if tw_title in titles else None,
                      "hk_title": hk_title if hk_title in titles else None,
-                     "matched_at": bound["matched_at"] if same_product else checked_at}
+                     "matched_at": bound["matched_at"] if same_product else checked_at,
+                     **({"matched_by": basis} if basis else {})}
         if not previous and not kept and not bound:
             return deepcopy(state) if state else None
         same = bound and previous.get("product") and previous["product"].get("nsuid") == bound["nsuid"]
