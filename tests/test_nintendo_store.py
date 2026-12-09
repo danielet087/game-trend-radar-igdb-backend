@@ -302,9 +302,9 @@ def test_an_unreleased_product_with_its_price_listed_shows_it():
 
 
 class Japan:
-    """Nintendo Japan's search: {name: [search result items]}."""
-    def __init__(self, replies=None, status="ok"):
-        self.replies, self.status, self.names, self.request_count = replies or {}, status, [], 0
+    """Nintendo Japan's search: {name: [search result items]}, codes {software: [items]}."""
+    def __init__(self, replies=None, status="ok", codes=None):
+        self.replies, self.status, self.codes, self.names, self.request_count = replies or {}, status, codes or {}, [], 0
 
     def search(self, name):
         self.names.append(name)
@@ -312,6 +312,14 @@ class Japan:
         if self.status != "ok":
             return {"status": self.status, "products": None}
         items = self.replies.get(name, [])
+        return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
+
+    def search_code(self, software):
+        self.names.append("code:" + software)
+        self.request_count += 1
+        if self.status != "ok":
+            return {"status": self.status, "products": None}
+        items = self.codes.get(software, [])
         return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
 
 
@@ -349,7 +357,8 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
     assert J.FIELD not in games[1001]
     assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
     assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
-                                        "outcomes": {"found": 1, "not_found": 1}, "japan_day_count": {"NS": 0, "NS2": 1}}
+                                        "outcomes": {"found": 1, "not_found": 1}, "found_by_code": 0,
+                                        "japan_day_count": {"NS": 0, "NS2": 1}}
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
     for forge in (lambda m, p: p["releases"][0].update(date="2026-11-18"),
                   lambda m, p: m[J.FIELD]["NS2"]["product"].update(date="2026-11-18"),
@@ -446,6 +455,31 @@ def pixel(**changes):
            "release_dates": [{"id": 13, "platform": {"id": 130}, "category": 0, "date": stamp("2026-11-29"), "region": 8}]}
     row.update(changes)
     return row
+
+
+def test_a_version_its_names_miss_is_found_by_its_taiwan_products_software_code():
+    # 2026-12-09 (ticket 日本eShop沒對到): Nintendo Taiwan's site data gives every product its
+    # software code; once a version is bound to its Taiwan product, Nintendo Japan is searched
+    # by that code for it when its names find nothing (Japan's own title, its own title ID).
+    games = [metaphor(), ocarina(), pixel()]
+    on_japan = {**japan_item("ピクセルヒーロースクランブル プラス", "2026-11-30", nsuid="70010000107170", code="BQ4FA"),
+                "hard": "1_HAC", "sform": "HAC_DL"}
+    first = Japan(codes={"BQ4F": [on_japan]})
+    (master, _, _), _ = collected(games=games, search=Search(), japan=first)
+    assert first.names == ["PixelHeroScramble Plus", "Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
+    assert "NS" not in master["games"]["igdb:1003"][J.FIELD]  # Not bound to its Taiwan product before the run.
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    again = Japan(codes={"BQ4F": [on_japan]})
+    (master, public, status), _ = collected(previous=master, checked_at=later, start=day, games=games, search=Search(),
+                                            japan=again)
+    assert again.names == ["PixelHeroScramble Plus", "code:BQ4F"]
+    assert master["games"]["igdb:1003"][J.FIELD]["NS"]["product"] == {
+        "title": "ピクセルヒーロースクランブル プラス", "date": "2026-11-30", "nsuid": "70010000107170", "code": "BQ4FA",
+        "lang": [], "players": None}
+    [release] = next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"]
+    assert (release["date"], release["region"], release["japan_date"]) == ("2026-11-30", "taiwan", "2026-11-30")
+    assert status["nintendo_japan"]["found_by_code"] == 1
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=datetime(2026, 11, 21, 0, 45, tzinfo=timezone.utc))
 
 
 def test_the_site_search_gives_a_download_only_game_its_taiwan_day_languages_and_shop():

@@ -364,6 +364,17 @@ def codes(state):
     return {software_code(code) for entry in ((state or {}).get("links") or {}).values() for code in entry["codes"]}
 
 
+def version_codes(state):
+    """{platform: the software codes of that version's products}, by each product
+    code's hardware (HAC Switch, BEE Switch 2)."""
+    result = {}
+    for entry in ((state or {}).get("links") or {}).values():
+        for code in entry["codes"]:
+            if platform := HARDWARE.get(code[:3]):
+                result.setdefault(platform, set()).add(software_code(code))
+    return result
+
+
 def accept_guess(read, game, platform, day, today):
     """A guessed page's read as it counts: its product is the game's version
     when each of its codes is a full game for the version's hardware, its name

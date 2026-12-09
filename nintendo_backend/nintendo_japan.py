@@ -13,15 +13,25 @@ looked up by its Japanese title (IGDB's ja-JP localization), then by its IGDB
 name: one or two requests, on a cadence (is_due). A result is a version of the
 game only as its full game (download, package or both; never DLC or a set), on
 that hardware, with a single day (the one nearest IGDB's when IGDB has a day
-for that version): by software code first (2026-12-05, the owner; the codes of
-the US eShop pages IGDB links, nintendo_codes: an exact code, else the same
-software, the first four characters), else by an exact title
-(nintendo_taiwan.game_keys, "中文 (English)" pairs, and a Switch 2 "Nintendo
-Switch 2 Edition" suffix). Among a code's products of that day, the one with
-the game's name, else the shortest title, is the game (not its Deluxe
-Edition). The product's own code is kept: Nintendo Taiwan's products are
-matched by it too (nintendo_official). No redirects or retries; a rate limit
-stops the run's requests.
+for that version; when a package alone lists another day, the eShop's own: its
+download's): by software code first (2026-12-05, the owner; the codes of the US
+eShop pages IGDB links, nintendo_codes: an exact code, else the same software,
+the first four characters), else by an exact title (nintendo_taiwan.game_keys,
+"中文 (English)" pairs, and a Switch 2 "Nintendo Switch 2 Edition" suffix).
+Among a code's products of that day, the one with the game's name, else the
+shortest title, is the game (not its Deluxe Edition). The product's own code is
+kept: Nintendo Taiwan's products are matched by it too (nintendo_official). No
+redirects or retries; a rate limit stops the run's requests.
+
+A version its names do not find is then looked for by its own software codes
+(2026-12-09, ticket 日本eShop沒對到: Japanese titles IGDB does not know, such as
+ペルソナ４ リバイバル for Persona 4 Revival): the codes of that version's US
+eShop page and of its Nintendo Taiwan product (Nintendo Taiwan's site data
+gives every product's code; Taiwan's ACRDA is Japan's ACRDA, Taiwan's ACPEB
+Japan's ACPEA). The search filters by code (`fq=icode_s:ACPE*`, the same
+software); a product found so must be a full game on that version's hardware
+with one of the version's codes (an exact code first, else the same software),
+never only a similar name.
 
 A product found stands until a lookup answers without it (merge), however
 long lookups go unanswered (the owner, 2026-12-07: 「有主機頁之後一直追主機頁」;
@@ -59,6 +69,8 @@ PLATFORMS = ("NS", "NS2")
 HARDWARE = {"1_HAC": "NS", "05_BEE": "NS2"}
 # Full games: download only, package and download, package only.
 FULL_GAME_FORMS = {"HAC_DL", "HAC_DOWNLOADABLE", "HAC_CARD", "BEE_DL", "BEE_DOWNLOADABLE", "BEE_CARD"}
+# The full games the eShop sells: download only, package and download.
+DOWNLOAD_FORMS = {"HAC_DL", "HAC_DOWNLOADABLE", "BEE_DL", "BEE_DOWNLOADABLE"}
 GAME_CATEGORIES = {None, "dl_soft"}
 NS2_EDITION = nintendo_taiwan.normalize("Nintendo Switch 2 Edition")
 RESULT_LIMIT = 50
@@ -81,6 +93,11 @@ LANGUAGES_SINCE = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
 # Lookups before products kept their player counts (2026-12-05): a game with a
 # product found without them is looked up once more (is_due).
 PLAYERS_SINCE = datetime(2026, 12, 5, 16, 0, tzinfo=timezone.utc)
+# Lookups before a version was looked for by its software codes (2026-12-09): a
+# game with a version still not found that has codes is looked up once more (is_due).
+CODE_SEARCH_SINCE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)
+# A lookup's code searches: one for each software (four characters) its missing versions have.
+MAX_CODE_SEARCHES = 4
 # A product's player counts: on one console (`player`), by local wireless
 # between consoles (`lplayer`) and online (`nplayer`), each "N" or "N~M".
 PLAYER_FIELDS = {"local": "player", "wireless": "lplayer", "online": "nplayer"}
@@ -92,6 +109,7 @@ OUTCOMES = ANSWERS | {"unavailable", "rate_limited", "budget_exhausted"}
 TAIPEI = ZoneInfo("Asia/Taipei")
 _NSUID = re.compile(r"7001\d{10}")
 _CODE = re.compile(r"[A-Z0-9]{5}")
+_SOFTWARE = re.compile(r"[A-Z0-9]{4}")
 _SDATE = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
 _LANG = re.compile(r"[a-z]{2}(?:_[A-Z]{2})?")
 _PLAYERS = re.compile(r"(\d{1,2})(?:[~～](\d{1,2}))?")
@@ -156,10 +174,12 @@ def valid_players(value):
 
 
 def parse_item(item):
-    """A search result as a full game {platform, title, date, nsuid, code, lang, players}, or None.
+    """A search result as a full game {platform, title, date, nsuid, code, lang, players, download, ended}, or None.
 
     lang: the languages Nintendo Japan lists for the product, as its own codes
-    (empty when it lists none); players: parse_players."""
+    (empty when it lists none); players: parse_players; download: whether the
+    eShop sells it (not a package alone); ended: its sale has ended
+    (sales_termination)."""
     if not isinstance(item, dict):
         return None
     platform = HARDWARE.get(item.get("hard"))
@@ -186,7 +206,8 @@ def parse_item(item):
             "code": code if code and _CODE.fullmatch(code) else None,
             "lang": list(dict.fromkeys(lang)) if isinstance(lang, list) and len(lang) <= 40
             and all(isinstance(value, str) and _LANG.fullmatch(value) for value in lang) else [],
-            "players": parse_players(item)}
+            "players": parse_players(item), "download": item.get("sform") in DOWNLOAD_FORMS,
+            "ended": item.get("ssitu") == "sales_termination"}
 
 
 def parse_results(document):
@@ -229,10 +250,18 @@ def product_keys(product):
 
 
 def _one_day(candidates, anchor):
-    """The candidates' single day (the one near IGDB's when there are more), or None."""
+    """The candidates' single day (the one near IGDB's when there are more), or None.
+
+    When a package alone lists another day, the eShop's day is the one: its
+    download's (Armatus, 2026-12-09: the download 2027-01-08, the package
+    2027-01-07, one product)."""
     days = {product["date"] for product in candidates}
     if len(days) > 1 and anchor is not None:
         days = {day for day in days if abs((date.fromisoformat(day) - anchor).days) <= MAX_DAYS_FROM_IGDB}
+    if len(days) > 1:
+        sold = {product["date"] for product in candidates if product.get("download") and product["date"] in days}
+        if len(sold) == 1:
+            days = sold
     return days.pop() if len(days) == 1 else None
 
 
@@ -281,11 +310,14 @@ def match(game, row, products, igdb_days, today, codes=()):
     return found
 
 
-def lookup(client, game, row, igdb_days, today, codes=()):
-    """Search the game's names until each version has its day: {"status", "found"}.
+def lookup(client, game, row, igdb_days, today, codes=(), version_codes=None):
+    """Search the game's names until each version has its day, then the codes
+    of the versions still missing: {"status", "found", "by_code"}.
 
-    A search that stops early (an error, a rate limit, the budget) reports its
-    status with the versions it did find.
+    version_codes: {platform: that version's own software codes (its US eShop
+    page's, its Nintendo Taiwan product's)}; by_code: the versions only their
+    codes found. A search that stops early (an error, a rate limit, the budget)
+    reports its status with the versions it did find.
     """
     found, status = {}, "ok"
     for name in queries(game):
@@ -297,10 +329,31 @@ def lookup(client, game, row, igdb_days, today, codes=()):
             found.setdefault(platform, product)
         if set(found) == set(igdb_days):
             break
-    return {"status": status, "found": found}
+    wanted = {platform: {code for code in (version_codes or {}).get(platform) or () if _CODE.fullmatch(code)}
+              for platform in igdb_days if platform not in found}
+    software = sorted({code[:4] for values in wanted.values() for code in values})[:MAX_CODE_SEARCHES]
+    by_code, coded = [], []
+    for prefix in software if status == "ok" else ():
+        read = client.search_code(prefix)
+        if read["status"] != "ok":
+            status = read["status"]
+            break
+        coded += read["products"]
+    for platform, values in wanted.items():
+        # Only a product on the version's hardware with one of its own codes (no names),
+        # still on sale: a code can also name a launcher that is no longer sold on
+        # its own, the game inside it sold as bundles (Call of Duty: Modern Warfare 4,
+        # 2026-12-09: 「Call of Duty®」, free, sales_termination; MW4 ¥9,800 as a bundle).
+        chosen = match(game, row, [product for product in coded if product.get("code") and not product.get("ended")
+                                   and product["code"][:4] in {code[:4] for code in values}],
+                       {platform: igdb_days[platform]}, today, values) if values and coded else {}
+        if platform in chosen and chosen[platform].get("code"):
+            found[platform] = chosen[platform]
+            by_code.append(platform)
+    return {"status": status, "found": found, "by_code": by_code}
 
 
-def is_due(state, release_day, today, codes=()):
+def is_due(state, release_day, today, codes=(), coded=()):
     """Every 3 days until the version's day, daily in its last 14 days, once after it.
 
     release_day is the soonest upcoming NS/NS2 day the calendar shows for the
@@ -310,7 +363,10 @@ def is_due(state, release_day, today, codes=()):
     Nintendo Taiwan's match), or nothing found while the game has codes (the
     US eShop pages', nintendo_codes) to look for. A check from before
     LANGUAGES_SINCE that found a product is repeated once, for its languages,
-    and one from before PLAYERS_SINCE once, for its player counts.
+    and one from before PLAYERS_SINCE once, for its player counts. One from
+    before CODE_SEARCH_SINCE is repeated once where a version without a
+    product has codes of its own (coded: those versions) to look for, unless
+    the game's day is over a year behind (no older product counts).
     """
     state = state or {}
     attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
@@ -327,6 +383,10 @@ def is_due(state, release_day, today, codes=()):
     if (today >= PLAYERS_SINCE.date() and _stamp(state["checked_at"]) < PLAYERS_SINCE
             and any("players" not in product for product in products)):
         return True  # Once more, for the products' player counts (PLAYERS_SINCE).
+    if (today >= CODE_SEARCH_SINCE.date() and _stamp(state["checked_at"]) < CODE_SEARCH_SINCE
+            and any(not isinstance(state.get(platform), dict) for platform in coded)
+            and (release_day is None or release_day >= today - timedelta(days=OLDEST_DAYS))):
+        return True  # Once more, for the versions their codes can find (CODE_SEARCH_SINCE).
     if release_day is None:
         return (today - last).days >= FAR_INTERVAL_DAYS
     if last >= release_day:
@@ -547,7 +607,8 @@ def japan_release(product, confirmed_at, igdb_record, platform):
 
 
 def summary(due_count, reads, catalog_rows, request_count):
-    """Today's lookups and the published versions showing a Japan day."""
+    """Today's lookups (found_by_code: the versions only their codes found) and
+    the published versions showing a Japan day."""
     outcomes = {}
     for read in reads:
         key = "found" if read["found"] else read["status"] if read["status"] != "ok" else "not_found"
@@ -557,11 +618,13 @@ def summary(due_count, reads, catalog_rows, request_count):
                            and release["source"] == "official_registry")
              for platform in PLATFORMS}
     return {"source": SEARCH_URL, "due_count": due_count, "checked_count": len(reads),
-            "request_count": request_count, "outcomes": outcomes, "japan_day_count": shown}
+            "request_count": request_count, "outcomes": outcomes,
+            "found_by_code": sum(len(read.get("by_code") or ()) for read in reads), "japan_day_count": shown}
 
 
 class NintendoJapanClient:
-    """Nintendo Japan's software search: at most MAX_REQUESTS a run, no redirects or retries."""
+    """Nintendo Japan's software search, by name or by software code: at most
+    MAX_REQUESTS a run, no redirects or retries."""
     def __init__(self, session=None, *, max_requests=MAX_REQUESTS, pause=PAUSE_SECONDS, sleep=time.sleep):
         self.session = session or requests.Session()
         self._owns_session = session is None
@@ -572,6 +635,15 @@ class NintendoJapanClient:
 
     def search(self, name):
         """{"status": ok|unavailable|rate_limited|budget_exhausted, "products": [...] or None}."""
+        return self._read({"q": name, "limit": RESULT_LIMIT})
+
+    def search_code(self, software):
+        """The products of a software (the first four characters of its code), as search does."""
+        if not isinstance(software, str) or not _SOFTWARE.fullmatch(software):
+            return {"status": "unavailable", "products": None}
+        return self._read({"fq": f"icode_s:{software}*", "limit": RESULT_LIMIT})
+
+    def _read(self, params):
         if self.stopped:
             return {"status": self.stopped, "products": None}
         if self.request_count >= self.max_requests:
@@ -580,8 +652,7 @@ class NintendoJapanClient:
             self.sleep(self.pause)
         self.request_count += 1
         try:
-            response = self.session.get(SEARCH_URL, params={"q": name, "limit": RESULT_LIMIT},
-                                        timeout=TIMEOUT_SECONDS, allow_redirects=False)
+            response = self.session.get(SEARCH_URL, params=params, timeout=TIMEOUT_SECONDS, allow_redirects=False)
         except requests.RequestException:
             return {"status": "unavailable", "products": None}
         if response.status_code == 429:
