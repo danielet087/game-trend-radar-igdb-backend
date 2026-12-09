@@ -131,6 +131,10 @@ def test_a_code_is_kept_while_igdb_links_the_page_and_others_are_read_again():
                "attempted_at": CHECKED},
         other: {"codes": [], "languages": {}, "checked_at": CHECKED, "attempted_at": CHECKED}}}
     assert C.codes(state) == {"AA2RA"} and C.validated_state(raw, state, CHECKED) == state
+    # Each version's own codes, by its product code's hardware (Nintendo Japan's search by code).
+    assert C.version_codes(state) == {"NS2": {"AA2RA"}} and C.version_codes(None) == {}
+    both = C.merge(None, raw, {HELA: read("ok", ["BEEPAA2RA", "HACPAZ3HA"]), other: read("missing")}, CHECKED)
+    assert C.version_codes(both) == {"NS2": {"AA2RA"}, "NS": {"AZ3HA"}}
     # The code (with its languages) is never read again; a page without one is, after a week.
     assert C.due_links(raw, state, date(2026, 12, 11)) == []
     assert C.due_links(raw, state, date(2026, 12, 12)) == [other]

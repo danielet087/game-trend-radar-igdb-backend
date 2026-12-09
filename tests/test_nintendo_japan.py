@@ -40,7 +40,10 @@ def products(*items):
 
 def test_only_full_games_on_switch_hardware_with_an_exact_day_are_products():
     assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID,
-                                    "code": None, "lang": [], "players": None}
+                                    "code": None, "lang": [], "players": None, "download": True}
+    # The eShop sells a download (or a package and its download); a package alone is not on it.
+    assert [J.parse_item(item(sform=sform))["download"] for sform in ("HAC_DL", "HAC_DOWNLOADABLE", "HAC_CARD")] == [
+        True, True, False]
     assert J.parse_item(item(icode="bvg3a"))["code"] == "BVG3A"
     for code in ("BVG3", "BVG3AA", "BV-3A", 12345):
         assert J.parse_item(item(icode=code))["code"] is None
@@ -133,13 +136,20 @@ def test_a_software_code_finds_the_version_before_names():
 
 
 class Client:
-    def __init__(self, replies):
-        self.replies, self.names, self.request_count = replies, [], 0
+    """Nintendo Japan's search: replies by name, codes by software (its first four characters)."""
+    def __init__(self, replies, codes=None):
+        self.replies, self.codes, self.names, self.request_count = replies, codes or {}, [], 0
 
     def search(self, name):
         self.names.append(name)
         self.request_count += 1
         answer = self.replies.get(name, [])
+        return answer if isinstance(answer, dict) else {"status": "ok", "products": products(*answer)}
+
+    def search_code(self, software):
+        self.names.append("code:" + software)
+        self.request_count += 1
+        answer = self.codes.get(software, [])
         return answer if isinstance(answer, dict) else {"status": "ok", "products": products(*answer)}
 
 
@@ -155,8 +165,98 @@ def test_a_lookup_stops_once_every_version_has_its_day():
     assert english.names == ["ほの暮しの庭", "Village in the Shade"]
     # A search that stops early says why, with what it found.
     stopped = Client({"ほの暮しの庭": [item()], "Village in the Shade": {"status": "budget_exhausted", "products": None}})
-    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "found": {
+    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "by_code": [], "found": {
         "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": [], "players": None}}}
+
+
+def test_a_package_alone_with_another_day_gives_way_to_the_eshops_download():
+    # Armatus (2026-12-09): one product, its download on 2027-01-08 and its package alone on 2027-01-07.
+    armatus = game(name="Armatus", game_localizations=[], alternative_names=[])
+    days = {"NS2": date(2027, 1, 7)}
+    listings = products(item(title="Armatus", hard="05_BEE", sform="BEE_DL", day="2027.1.8", dsdate="2027-01-08 00:00:00",
+                             icode="ABLVA"),
+                        item(title="Armatus", hard="05_BEE", sform="BEE_CARD", day="2027.1.7", dsdate="2027-01-07 00:00:00",
+                             icode="ABLVA", ssitu="not_found"))
+    for codes in ((), {"ABLVA"}):  # By name and by code.
+        assert J.match(armatus, {}, listings, days, TODAY, codes)["NS2"] == {
+            "title": "Armatus", "date": "2027-01-08", "nsuid": NSUID, "code": "ABLVA", "lang": [], "players": None}
+    # Two downloads of different days still need IGDB to choose.
+    two = products(item(title="Armatus", hard="05_BEE", sform="BEE_DL", day="2027.1.8", dsdate="2027-01-08 00:00:00"),
+                   item(title="Armatus", hard="05_BEE", sform="BEE_DOWNLOADABLE", day="2027.1.7",
+                        dsdate="2027-01-07 00:00:00", nsuid=NSUID_2))
+    assert J.match(armatus, {}, two, days, TODAY) == {}
+
+
+P4 = game(name="Persona 4 Revival", game_localizations=[], alternative_names=[])
+REVIVAL = item(title="ペルソナ４ リバイバル", hard="05_BEE", sform="BEE_DOWNLOADABLE", day="2027.5.20",
+               dsdate="2027-05-20 00:00:00", icode="ACRDA", nsuid=NSUID_2)
+
+
+def test_a_version_its_names_miss_is_found_by_its_own_software_code():
+    # Persona 4 Revival (2026-12-09): IGDB has no Japanese title and Japan's search has no English one.
+    # Nintendo Taiwan's product is ACRDA, Japan's too; a code is searched as its software (ACRD*).
+    client = Client({}, codes={"ACRD": [REVIVAL]})
+    read = J.lookup(client, P4, {}, {"NS2": date(2027, 5, 20)}, TODAY, version_codes={"NS2": {"ACRDA"}})
+    assert read == {"status": "ok", "by_code": ["NS2"], "found": {"NS2": {
+        "title": "ペルソナ４ リバイバル", "date": "2027-05-20", "nsuid": NSUID_2, "code": "ACRDA", "lang": [], "players": None}}}
+    assert client.names == ["Persona 4 Revival", "code:ACRD"]
+    # The same software in another region's code (Taiwan's ACPEB, Japan's ACPEA).
+    assert J.lookup(Client({}, codes={"ACRD": [REVIVAL]}), P4, {}, {"NS2": None}, TODAY,
+                    version_codes={"NS2": {"ACRDB"}})["found"]["NS2"]["code"] == "ACRDA"
+    # Without codes of its own, a version is not searched by code.
+    plain = Client({}, codes={"ACRD": [REVIVAL]})
+    assert J.lookup(plain, P4, {}, {"NS2": None}, TODAY, {"ACRDA"}) == {"status": "ok", "found": {}, "by_code": []}
+    assert plain.names == ["Persona 4 Revival"]
+
+
+def test_a_code_never_finds_a_similar_name_another_software_or_another_hardware():
+    # Another game of the series by name, and by code products of another software or on Switch.
+    golden = item(title="ペルソナ４ ザ・ゴールデン", hard="05_BEE", sform="BEE_DL", day="2026.11.12",
+                  dsdate="2026-11-12 00:00:00", icode="A4TQA")
+    on_switch = {**REVIVAL, "hard": "1_HAC", "sform": "HAC_DL"}
+    client = Client({"Persona 4 Revival": [golden]}, codes={"ACRD": [golden, on_switch]})
+    assert J.lookup(client, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}})["found"] == {}
+    # Melty Blood: Twi-Lumina is not MELTY BLOOD: TYPE LUMINA.
+    melty = game(name="Melty Blood: Twi-Lumina", game_localizations=[], alternative_names=[])
+    lumina = products(item(title="MELTY BLOOD: TYPE LUMINA", day="2026.9.30", dsdate="2026-09-30 00:00:00", icode="AYUVA"))
+    assert J.match(melty, {}, lumina, {"NS": None}, TODAY) == {}
+    # A code finds only its own version: Switch 2's AB3SA is not looked for for the Switch version.
+    gx = game(name="Yu-Gi-Oh! Tag Force GX", game_localizations=[], alternative_names=[])
+    ns2 = item(title="遊戯王 TAG FORCE GX", hard="05_BEE", sform="BEE_DOWNLOADABLE", day="2027.2.16",
+               dsdate="2027-02-16 00:00:00", icode="AB3SA", nsuid=NSUID_2)
+    only = Client({}, codes={"AB3S": [ns2]})
+    assert J.lookup(only, gx, {}, {"NS": None}, TODAY, version_codes={"NS": {"AB3SA"}})["found"] == {}
+
+
+def test_one_version_found_by_name_and_the_other_by_its_own_code():
+    # Yu-Gi-Oh! Tag Force GX (2026-12-09): the Switch 2 version is AB3SA (its US eShop page's), the
+    # Switch version BUZXA (Nintendo Taiwan's); the names find neither, the US code finds Switch 2.
+    gx = game(name="Yu-Gi-Oh! Tag Force GX", game_localizations=[], alternative_names=[])
+    ns2 = item(title="遊戯王 TAG FORCE GX", hard="05_BEE", sform="BEE_DOWNLOADABLE", day="2027.2.16",
+               dsdate="2027-02-16 00:00:00", icode="AB3SA", nsuid=NSUID_2)
+    ns = item(title="遊戯王 TAG FORCE GX", sform="HAC_DOWNLOADABLE", day="2027.2.16", dsdate="2027-02-16 00:00:00",
+              icode="BUZXA")
+    client = Client({"Yu-Gi-Oh! Tag Force GX": [ns2, ns]}, codes={"BUZX": [ns], "AB3S": [ns2]})
+    days = {"NS": date(2027, 2, 16), "NS2": date(2027, 2, 16)}
+    read = J.lookup(client, gx, {}, days, TODAY, {"AB3SA"}, {"NS": {"BUZXA"}, "NS2": {"AB3SA"}})
+    assert {platform: product["code"] for platform, product in read["found"].items()} == {"NS2": "AB3SA", "NS": "BUZXA"}
+    assert read["by_code"] == ["NS"] and client.names == ["Yu-Gi-Oh! Tag Force GX", "code:BUZX"]
+
+
+def test_code_searches_stop_with_the_names_and_report_why():
+    # A name search that did not answer: no code search.
+    down = Client({"Persona 4 Revival": {"status": "unavailable", "products": None}}, codes={"ACRD": [REVIVAL]})
+    assert J.lookup(down, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}}) == {
+        "status": "unavailable", "found": {}, "by_code": []}
+    assert down.names == ["Persona 4 Revival"]
+    stopped = Client({}, codes={"ACRD": {"status": "budget_exhausted", "products": None}})
+    assert J.lookup(stopped, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}}) == {
+        "status": "budget_exhausted", "found": {}, "by_code": []}
+    # At most MAX_CODE_SEARCHES softwares a lookup.
+    many = Client({})
+    J.lookup(many, P4, {}, {"NS": None, "NS2": None}, TODAY,
+             version_codes={"NS": {"AAAAA", "BBBBA", "CCCCA"}, "NS2": {"DDDDA", "EEEEA", "bad"}})
+    assert many.names == ["Persona 4 Revival", "code:AAAA", "code:BBBB", "code:CCCC", "code:DDDD"]
 
 
 def state(outcome="confirmed", checked=CHECKED, attempted=CHECKED, **platforms):
@@ -204,6 +304,21 @@ def test_a_final_lookup_from_before_codes_is_repeated_once_where_codes_add_somet
     assert not J.is_due(state("unconfirmed", checked=before, attempted=before), released, TODAY)
     assert J.is_due(state("unconfirmed", checked=before, attempted=before), released, TODAY, {"BVG3A"})
     assert not J.is_due(state("unconfirmed", checked=after, attempted=after), released, TODAY, {"BVG3A"})
+
+
+def test_a_lookup_from_before_code_searches_is_repeated_once_where_a_missing_version_has_codes():
+    day, before, after = date(2026, 12, 10), "2026-12-08T00:30:00Z", "2026-12-10T00:30:00Z"
+    nothing = state("unconfirmed", checked=before, attempted=before)
+    # Not on its cadence (two days ago, its day far ahead), or final (checked after its day): once more.
+    for release in (date(2027, 5, 20), date(2026, 12, 1)):
+        assert J.is_due(nothing, release, day, coded=("NS2",))
+        assert not J.is_due(nothing, release, day)
+        assert not J.is_due(state("unconfirmed", checked=after, attempted=after), release, day, coded=("NS2",))
+    # A version already found, or a game whose day is over a year behind (no older product counts), is not.
+    found = state(checked=before, attempted=before, NS2=entry(day="2027-05-20", confirmed=before))
+    assert not J.is_due(found, date(2027, 5, 20), day, coded=("NS2",))
+    assert J.is_due(found, date(2027, 5, 20), day, coded=("NS", "NS2"))
+    assert not J.is_due(nothing, date(2025, 11, 1), day, coded=("NS2",))
 
 
 def test_the_products_codes_are_kept_and_given_for_taiwans_match():
@@ -349,6 +464,20 @@ def test_the_client_reads_without_redirects_pauses_between_requests_and_stops_on
     assert client.search("x") == {"status": "rate_limited", "products": None}
     assert client.search("y") == {"status": "rate_limited", "products": None} and len(session.calls) == 2
     assert pauses == [J.PAUSE_SECONDS]
+
+
+def test_the_client_searches_a_software_code_and_counts_it_in_the_budget():
+    session = Session(Response(document=reply(REVIVAL)), Response(document=reply()))
+    client = J.NintendoJapanClient(session, max_requests=2, sleep=lambda _: None)
+    assert client.search_code("ACRD") == {"status": "ok", "products": products(REVIVAL)}
+    url, options = session.calls[0]
+    assert url == J.SEARCH_URL and options == {"params": {"fq": "icode_s:ACRD*", "limit": 50}, "timeout": 10,
+                                               "allow_redirects": False}
+    # Only four letters or digits; nothing is sent otherwise.
+    for software in ("ACR", "ACRDA", "acrd", "AC*D", None):
+        assert client.search_code(software) == {"status": "unavailable", "products": None}
+    assert client.search("x")["status"] == "ok" and client.search_code("ACRD")["status"] == "budget_exhausted"
+    assert len(session.calls) == 2
 
 
 def test_the_client_has_a_request_budget_and_reports_bad_replies_as_unavailable():

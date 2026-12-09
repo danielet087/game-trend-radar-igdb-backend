@@ -385,6 +385,24 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
 
     def software_codes(key):
         return nintendo_codes.codes(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
+    # Nintendo's Taiwan and Hong Kong pages, read once for every NS/NS2 game looked
+    # for; before Nintendo Japan, which also looks for a version by the software
+    # code Nintendo Taiwan gives its product (version_codes).
+    taiwan_clients = (nintendo_taiwan_client, nintendo_schedule_client, nintendo_search_client)
+    reads = nintendo_reads(*taiwan_clients) if any(item is not None for item in taiwan_clients) else None
+    listed = {url: read["entries"] for url, read in (reads or {}).items() if read.get("status") == "ok"}
+    taiwan_rows = nintendo_official.products(listed) if listed else []
+    taiwan_codes = {(row["platform"], row["nsuid"]): set(row["codes"]) for row in taiwan_rows
+                    if row["nsuid"] and row["codes"]}
+
+    def version_codes(key):
+        """{platform: the software codes of the version's own products, its US
+        eShop page's and the Nintendo Taiwan product it is bound to}."""
+        result = nintendo_codes.version_codes(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
+        bound = states.get(key, master["games"][key].get(official_store.FIELD))
+        for platform, product in official_store.nintendo_products(bound):
+            result.setdefault(platform, set()).update(taiwan_codes.get((platform, product["nsuid"]), ()))
+        return {platform: values for platform, values in result.items() if values}
     japan_states, japan_report = {}, None
     if nintendo_japan_client is not None:
         # Nintendo Japan's day for the NS/NS2 games looked for that are due (nintendo_japan).
@@ -398,7 +416,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             shown = sorted(date.fromisoformat(r["date"]) for r in public["releases"] if r["platform"] in codes)
             upcoming = [day for day in shown if day >= today]
             release = upcoming[0] if upcoming else (shown[-1] if shown else None)
-            if nintendo_japan.is_due(state, release, today, software_codes(public["id"])):
+            coded = [code for code in codes if code in version_codes(public["id"])]
+            if nintendo_japan.is_due(state, release, today, software_codes(public["id"]), coded):
                 # The listed games first: upcoming games first, the soonest first;
                 # never-answered games before others of the same day.
                 last = (state or {}).get("checked_at") or ""
@@ -409,16 +428,15 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         for order, public, raw, codes in sorted(due, key=lambda item: item[0]):
             # IGDB's own day for each version (also when the calendar shows another).
             read = nintendo_japan.lookup(nintendo_japan_client, raw, master["games"][public["id"]],
-                                         igdb_days(public, codes, order[0]), today, software_codes(public["id"]))
+                                         igdb_days(public, codes, order[0]), today, software_codes(public["id"]),
+                                         version_codes(public["id"]))
             japan_reads.append(read)
             japan_states[public["id"]] = nintendo_japan.merge(
                 master["games"][public["id"]].get(nintendo_japan.FIELD), raw, read, checked_at, tracked=tuple(codes))
             candidate_checks["nintendo_japan"] += public["id"] in candidate_keys and read["status"] == "ok"
         japan_report = (len(due), japan_reads, nintendo_japan_client.request_count)
-    if nintendo_taiwan_client is not None or nintendo_schedule_client is not None or nintendo_search_client is not None:
-        # Nintendo's Taiwan and Hong Kong pages, read once for every NS/NS2 game looked for.
-        reads = nintendo_reads(nintendo_taiwan_client, nintendo_schedule_client, nintendo_search_client)
-        listed = {url: read["entries"] for url, read in reads.items() if read.get("status") == "ok"}
+    if reads is not None:
+        # The Taiwan and Hong Kong pages read above.
         statuses = {read.get("status") for read in reads.values()}
         read = {"status": "ok" if listed else "rate_limited" if "rate_limited" in statuses else "unavailable",
                 "taiwan": {url for url in nintendo_official.TAIWAN_SOURCES if url in listed}}
@@ -448,7 +466,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             current = states.get(public["id"], master["games"][public["id"]].get(official_store.FIELD))
             bound[public["id"]] = {code: product for code, product in official_store.nintendo_products(current)
                                    if code in codes}
-        rows = nintendo_official.products(listed) if listed else []
+        rows = taiwan_rows
         # The listed games keep the products they match without the others (secondary).
         secondary = {public["id"] for public, _, turn in tracked if turn}
         matched = nintendo_official.follow(rows, nintendo_official.match(rows, games, game_codes, secondary),
