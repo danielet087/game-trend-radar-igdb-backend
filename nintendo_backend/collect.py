@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from zoneinfo import ZoneInfo
 
-from .catalog import (build_documents, igdb_record, pc_days, store_candidate_summary, store_page_summary,
+from .catalog import (build_documents, igdb_record, pc_days, release_time_summary, store_candidate_summary, store_page_summary,
                       store_page_versions, validate_retained_candidate)
 from .chinese_names import SteamNameClient, enrich_documents, load_registry
 from .igdb import CollectionError, IGDBClient, paginated_releases
@@ -618,6 +618,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     # Where the published NS/NS2 versions' languages come from, and how many have none.
     status["nintendo_languages"] = official_store.switch_language_summary(
         catalog["games"] + catalog.get("undated_games", []))
+    # How many NS/NS2 versions count down to Nintendo Japan's 00:00, and how many as before.
+    status["release_times"] = release_time_summary(catalog["games"])
     # How many console versions have no shop page yet, and how many use a US one.
     status["store_pages"] = store_page_summary(catalog["games"] + catalog.get("undated_games", []), today)
     # The console pages looked for off the list: the games looked for, those

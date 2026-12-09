@@ -9,7 +9,7 @@ from pathlib import Path
 from nintendo_backend import nintendo_japan as J, nintendo_official as O, nintendo_taiwan_search as Q, official_store as S
 from nintendo_backend import popularity
 import pytest
-from nintendo_backend.catalog import build_documents, normalize_game, store_page_versions
+from nintendo_backend.catalog import build_documents, normalize_game, release_time_summary, store_page_versions
 from nintendo_backend.collect import collect
 from nintendo_backend.nintendo_schedule import TW_URL, parse_schedule
 from scripts.publish import FILES, validate_bundle
@@ -103,6 +103,38 @@ def test_nintendo_taiwans_undecided_day_makes_the_version_undated_unless_japan_g
     assert normalize_game(raw, START, END, later, store_state=moved)["releases"][0]["date"] == "2027-02-11"
     gone = S.merge_nintendo(state, raw, "NS2", read(), None, later)
     assert normalize_game(raw, START, END, later, store_state=gone)["releases"][0]["source"] == "IGDB"
+
+
+# 2026-12-08 17:16, the owner: Nintendo Japan's eShop opens at 00:00 JST, the
+# steadiest unlock time; a Taiwan or Hong Kong day carries Japan's when Japan
+# lists the same day or the next one.
+
+def test_a_taiwan_day_carries_japans_day_when_japan_lists_the_same_day_or_the_next():
+    found = product(PAWS, {TW_URL: TAIWAN})
+    dated = {**found, "matched_by": "name", "taiwan": {"source_url": TW_URL, "title": found["taiwan"]["title"],
+                                                       "date": "2027-02-11", "chinese": False, "section": "schedule"}}
+    raw = paws(exact("2027-02-10"))
+    state = S.merge_nintendo(None, raw, "NS2", read(), dated, CHECKED)
+
+    def japan(day):
+        return {"igdb_id": 2002, "name_en": "Haunted Paws", "outcome": "confirmed", "checked_at": CHECKED,
+                "attempted_at": CHECKED, "NS2": {"product": {"title": "ほーんてっど", "date": day,
+                                                            "nsuid": "70010000999999"}, "confirmed_at": CHECKED}}
+
+    def game(japan_state=None):
+        return normalize_game(raw, START, END, CHECKED, store_state=state, japan_state=japan_state)
+
+    for day, carried in (("2027-02-11", "2027-02-11"), ("2027-02-12", "2027-02-12"),
+                         ("2027-02-13", None), ("2027-02-10", None)):
+        [release] = game(japan(day))["releases"]
+        # The official day stays the row's day and source; the site converts it.
+        assert (release["region"], release["date"], release["timezone_status"], release.get("japan_date")) == (
+            "taiwan", "2027-02-11", "taiwan_official_date", carried)
+    assert "japan_date" not in game()["releases"][0]
+    # The 08:30 receipt counts the versions at Japan's 00:00 and those kept as before.
+    japan_only = normalize_game(raw, START, END, CHECKED, japan_state=japan("2027-03-01"))
+    rows = [game(japan("2027-02-12")), game(japan("2027-02-13")), game(), japan_only]
+    assert release_time_summary(rows) == {"NS": {"japan_time": 0, "kept": 0}, "NS2": {"japan_time": 2, "kept": 2}}
 
 
 def test_the_site_searchs_undecided_product_is_undated_and_its_search_page_is_the_source():
