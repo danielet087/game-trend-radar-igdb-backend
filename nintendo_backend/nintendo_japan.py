@@ -174,11 +174,12 @@ def valid_players(value):
 
 
 def parse_item(item):
-    """A search result as a full game {platform, title, date, nsuid, code, lang, players, download}, or None.
+    """A search result as a full game {platform, title, date, nsuid, code, lang, players, download, ended}, or None.
 
     lang: the languages Nintendo Japan lists for the product, as its own codes
     (empty when it lists none); players: parse_players; download: whether the
-    eShop sells it (not a package alone)."""
+    eShop sells it (not a package alone); ended: its sale has ended
+    (sales_termination)."""
     if not isinstance(item, dict):
         return None
     platform = HARDWARE.get(item.get("hard"))
@@ -205,7 +206,8 @@ def parse_item(item):
             "code": code if code and _CODE.fullmatch(code) else None,
             "lang": list(dict.fromkeys(lang)) if isinstance(lang, list) and len(lang) <= 40
             and all(isinstance(value, str) and _LANG.fullmatch(value) for value in lang) else [],
-            "players": parse_players(item), "download": item.get("sform") in DOWNLOAD_FORMS}
+            "players": parse_players(item), "download": item.get("sform") in DOWNLOAD_FORMS,
+            "ended": item.get("ssitu") == "sales_termination"}
 
 
 def parse_results(document):
@@ -338,8 +340,11 @@ def lookup(client, game, row, igdb_days, today, codes=(), version_codes=None):
             break
         coded += read["products"]
     for platform, values in wanted.items():
-        # Only a product on the version's hardware with one of its own codes (no names).
-        chosen = match(game, row, [product for product in coded if product.get("code")
+        # Only a product on the version's hardware with one of its own codes (no names),
+        # still on sale: a code can also name a launcher that is no longer sold on
+        # its own, the game inside it sold as bundles (Call of Duty: Modern Warfare 4,
+        # 2026-12-09: 「Call of Duty®」, free, sales_termination; MW4 ¥9,800 as a bundle).
+        chosen = match(game, row, [product for product in coded if product.get("code") and not product.get("ended")
                                    and product["code"][:4] in {code[:4] for code in values}],
                        {platform: igdb_days[platform]}, today, values) if values and coded else {}
         if platform in chosen and chosen[platform].get("code"):

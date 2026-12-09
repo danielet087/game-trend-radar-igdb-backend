@@ -40,7 +40,8 @@ def products(*items):
 
 def test_only_full_games_on_switch_hardware_with_an_exact_day_are_products():
     assert J.parse_item(item()) == {"platform": "NS", "title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID,
-                                    "code": None, "lang": [], "players": None, "download": True}
+                                    "code": None, "lang": [], "players": None, "download": True, "ended": False}
+    assert J.parse_item(item(ssitu="sales_termination"))["ended"] is True
     # The eShop sells a download (or a package and its download); a package alone is not on it.
     assert [J.parse_item(item(sform=sform))["download"] for sform in ("HAC_DL", "HAC_DOWNLOADABLE", "HAC_CARD")] == [
         True, True, False]
@@ -226,6 +227,15 @@ def test_a_code_never_finds_a_similar_name_another_software_or_another_hardware(
                dsdate="2027-02-16 00:00:00", icode="AB3SA", nsuid=NSUID_2)
     only = Client({}, codes={"AB3S": [ns2]})
     assert J.lookup(only, gx, {}, {"NS": None}, TODAY, version_codes={"NS": {"AB3SA"}})["found"] == {}
+    # A launcher no longer sold on its own, the game inside it sold as bundles: not the game's product
+    # (Call of Duty: Modern Warfare 4's code AA8KA is 「Call of Duty®」, free, sales_termination).
+    mw4 = game(name="Call of Duty: Modern Warfare 4", game_localizations=[], alternative_names=[])
+    launcher = item(title="Call of Duty®", hard="05_BEE", sform="BEE_DL", day="2026.10.17", dsdate="2026-10-17 00:00:00",
+                    icode="AA8KA", ssitu="sales_termination")
+    cod = Client({}, codes={"AA8K": [launcher]})
+    assert J.lookup(cod, mw4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"AA8KA"}})["found"] == {}
+    assert J.lookup(Client({}, codes={"AA8K": [{**launcher, "ssitu": "onsale"}]}), mw4, {}, {"NS2": None}, TODAY,
+                    version_codes={"NS2": {"AA8KA"}})["found"]["NS2"]["nsuid"] == NSUID
 
 
 def test_one_version_found_by_name_and_the_other_by_its_own_code():
