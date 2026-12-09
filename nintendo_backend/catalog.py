@@ -49,6 +49,16 @@ RELEASE_FIELDS = ("date", "platform", "precision", "region", "source", "date_bas
                   "official_product_id", "official_concept_id", "official_release_time_utc")
 
 
+# Nintendo publishes no unlock times; each region's eShop opens at 00:00 of its
+# own day, and Japan's (00:00 JST, 23:00 Taiwan the day before) is the steadiest
+# (the owner, 2026-12-08 17:16). A Taiwan or Hong Kong official day keeps its
+# row and carries Nintendo Japan's day (`japan_date`) when Japan lists the same
+# day or the next one; the site counts down to Japan's 00:00 in Taiwan time.
+# Further apart (a later Chinese release, a later Japan one) the official day
+# stands alone.
+JAPAN_TIME_MAX_LATER_DAYS = 1
+
+
 def calendar_region_rank(record):
     if record["region"] == "hong_kong" and record["source"] == "official_registry":
         return -1
@@ -333,11 +343,12 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     japan = nintendo_japan.validated_state(
         game, (previous or {}).get(nintendo_japan.FIELD) if japan_state is _FROM_PREVIOUS else japan_state, checked_at,
         tracked=tracked_codes)
+    japan_rows = {}
     for code in nintendo_japan.PLATFORMS:
         product, confirmed = nintendo_japan.current(japan, code, checked_at)
         if code in tracked_codes and product:
             japan_row = nintendo_japan.japan_release(product, confirmed, selected_records.get(code), code)
-            chosen[code] = japan_row
+            chosen[code] = japan_rows[code] = japan_row
             calendar_releases = [release for release in calendar_releases if release["platform"] != code]
             if on_calendar(japan_row["date"]):
                 calendar_releases.append(japan_row)
@@ -351,6 +362,9 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
                                       ("NS2", switch2_evidence, switch2_confirmed_at),
                                       ("PS5", store_evidence, confirmed_at)):
         taiwan = official_store.taiwan_release(evidence, confirmed, selected_records.get(code), code)
+        if taiwan and code in japan_rows and 0 <= (date.fromisoformat(japan_rows[code]["date"])
+                                                    - date.fromisoformat(taiwan["date"])).days <= JAPAN_TIME_MAX_LATER_DAYS:
+            taiwan["japan_date"] = japan_rows[code]["date"]
         if taiwan:
             # The Taiwan store's day comes first, inside or outside the window.
             chosen[code] = taiwan
@@ -557,6 +571,20 @@ def popscore_at_bar(row, cuts):
     return bool(row.get("popscore_admitted_at")) or any(
         isinstance(own.get(name), (int, float)) and own[name] > 0 and isinstance(cuts.get(name), (int, float))
         and own[name] >= cuts[name] for name in popularity.TYPES.values())
+
+
+def release_time_summary(rows):
+    """The 08:30 receipt's NS/NS2 release times: versions shown at Nintendo
+    Japan's 00:00 (a Japan day, or a Taiwan or Hong Kong day carrying Japan's)
+    and those kept as before (an official day alone, or IGDB's)."""
+    counts = {code: {"japan_time": 0, "kept": 0} for code in nintendo_japan.PLATFORMS}
+    for row in rows:
+        for release in row.get("releases", []):
+            if release.get("platform") in counts:
+                japan = release.get("japan_date") or (release.get("region") == "japan"
+                                                      and release.get("source") == "official_registry")
+                counts[release["platform"]]["japan_time" if japan else "kept"] += 1
+    return counts
 
 
 def store_page_versions(row, start, cuts):
