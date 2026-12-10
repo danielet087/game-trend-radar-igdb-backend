@@ -38,8 +38,9 @@ site search, without a price (catalog; the owner, 12-07 13:31 「2. 改」). A
 product the redirect finds that no Nintendo Taiwan page lists today has its page
 read for its name (the page's JSON-LD game on that hardware).
 
-At most MAX_REQUESTS requests a run, a pause between them, no retries; a 429
-stops the run's requests.
+At most MAX_REQUESTS requests a run and MAX_SECONDS spent on them (pauses
+included), so the collection keeps its time when Nintendo answers slowly; what
+they do not reach is due the next run. No retries; a 429 stops the run's requests.
 """
 from __future__ import annotations
 
@@ -61,6 +62,7 @@ APPS_URL = "https://ec.nintendo.com/apps/{}/{}"
 REGIONS = ("HK", "JP")
 PLATFORMS = ("NS", "NS2")
 MAX_REQUESTS = 240
+MAX_SECONDS = 300
 PAUSE_SECONDS = 0.5
 TIMEOUT_SECONDS = 10
 MAX_BYTES = 2_000_000
@@ -311,28 +313,34 @@ def summary(due_count, reads, page_reads, request_count, versions):
 
 class NintendoAppClient:
     """Nintendo's program ID redirects and Hong Kong eShop product pages: at most
-    MAX_REQUESTS a run, a pause between them, redirects not followed, no retries."""
-    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, pause=PAUSE_SECONDS, sleep=time.sleep):
+    MAX_REQUESTS a run and MAX_SECONDS spent on them, a pause between them,
+    redirects not followed, no retries."""
+    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, max_seconds=MAX_SECONDS, pause=PAUSE_SECONDS,
+                 sleep=time.sleep, clock=time.monotonic):
         self.session = session or requests.Session()
         self._owns_session = session is None
         if self._owns_session:
             self.session.trust_env = False
-        self.max_requests, self.pause, self.sleep = max_requests, pause, sleep
-        self.request_count, self.stopped = 0, None
+        self.max_requests, self.max_seconds, self.pause, self.sleep, self.clock = (
+            max_requests, max_seconds, pause, sleep, clock)
+        self.request_count, self.stopped, self.seconds = 0, None, 0.0
 
     def _get(self, url, **options):
         """The response, or why there is none: budget_exhausted, rate_limited or unavailable."""
         if self.stopped:
             return self.stopped
-        if self.request_count >= self.max_requests:
+        if self.request_count >= self.max_requests or self.seconds >= self.max_seconds:
             return "budget_exhausted"
-        if self.request_count:
-            self.sleep(self.pause)
-        self.request_count += 1
+        start = self.clock()
         try:
+            if self.request_count:
+                self.sleep(self.pause)
+            self.request_count += 1
             response = self.session.get(url, timeout=TIMEOUT_SECONDS, allow_redirects=False, **options)
         except requests.RequestException:
             return "unavailable"
+        finally:
+            self.seconds += self.clock() - start
         if response.status_code == 429:
             response.close()
             self.stopped = "rate_limited"
@@ -372,6 +380,7 @@ class NintendoAppClient:
         response = self._get(url, stream=True)
         if isinstance(response, str):
             return {"status": response, "sold": None, "title": None}
+        start = self.clock()  # reading the body counts toward MAX_SECONDS too
         try:
             if response.status_code == 404:
                 return {"status": "ok", "sold": False, "title": None}
@@ -391,6 +400,7 @@ class NintendoAppClient:
             return {"status": "unavailable", "sold": None, "title": None}
         finally:
             response.close()
+            self.seconds += self.clock() - start
         return {"status": "ok", "sold": True, "title": product_title(html, platform=platform)}
 
     def close(self):

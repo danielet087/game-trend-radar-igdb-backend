@@ -77,6 +77,18 @@ def test_a_rate_limit_stops_the_run_and_the_budget_ends_it():
     assert capped.locate(APP, "HK")["status"] == "ok"
     assert capped.page(HK_NSUID, "NS") == {"status": "budget_exhausted", "sold": None, "title": None}
     assert capped.request_count == 1
+    # So is the time spent on the requests (pauses included), however Nintendo answers.
+    ticks = iter(range(0, 1000, 100))
+    slow = client({A.APPS_URL.format(APP, region): Response(404) for region in A.REGIONS}, max_seconds=150,
+                  clock=lambda: next(ticks))
+    assert [slow.locate(APP, region)["status"] for region in ("HK", "JP", "HK")] == ["ok", "ok", "budget_exhausted"]
+    assert slow.request_count == 2 and slow.seconds == 200
+    # Reading a page's body for its title counts as well.
+    ticks = iter(range(0, 1000, 100))
+    reading = client({A.title_url(HK_NSUID): Response(200, text=OCARINA_PAGE)}, max_seconds=250, clock=lambda: next(ticks))
+    assert reading.page(HK_NSUID, "NS", title=True)["status"] == "ok" and reading.seconds == 200
+    assert reading.page(HK_NSUID, "NS")["status"] == "ok" and reading.seconds == 400
+    assert reading.page(HK_NSUID, "NS")["status"] == "budget_exhausted"
 
 
 def test_the_hong_kong_page_says_whether_it_sells_the_product_and_gives_its_name():
