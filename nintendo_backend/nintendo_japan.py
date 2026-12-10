@@ -33,6 +33,13 @@ software); a product found so must be a full game on that version's hardware
 with one of the version's codes (an exact code first, else the same software),
 never only a similar name.
 
+Before names and codes, a version's program ID (2026-12-10, ticket
+任天堂港日eShop程式ID對應; nintendo_apps): the Japan eShop title ID Nintendo's
+redirect finds for it is searched (`fq=nsuid_s:`), and the full game with that
+ID on the version's hardware is its product, with no name to agree; a version
+with such an ID is looked for by nothing else. A lookup from before the ID was
+found is repeated once (is_due).
+
 A product found stands until a lookup answers without it (merge), however
 long lookups go unanswered (the owner, 2026-12-07: 「有主機頁之後一直追主機頁」;
 before 2026-12-08 a day lapsed after 14 days). Taiwan's official day still
@@ -275,6 +282,16 @@ def _by_code(candidates, codes):
     return []
 
 
+def _product(chosen):
+    """A search result as a version's stored product."""
+    result = {key: chosen[key] for key in ("title", "date", "nsuid")}
+    if chosen.get("code"):
+        result["code"] = chosen["code"]
+    result["lang"] = list(chosen.get("lang") or [])
+    result["players"] = deepcopy(chosen.get("players"))
+    return result
+
+
 def match(game, row, products, igdb_days, today, codes=()):
     """{platform: product} for each version with exactly one Japan day.
 
@@ -302,35 +319,61 @@ def match(game, row, products, igdb_days, today, codes=()):
                 continue  # Not found, or more than one day: nothing to choose.
             chosen = sorted((product for product in candidates if product["date"] == day),
                             key=lambda product: (product["nsuid"] is None, product["nsuid"] or "", product["title"]))[0]
-        found[platform] = {key: chosen[key] for key in ("title", "date", "nsuid")}
-        if chosen.get("code"):
-            found[platform]["code"] = chosen["code"]
-        found[platform]["lang"] = list(chosen.get("lang") or [])
-        found[platform]["players"] = deepcopy(chosen.get("players"))
+        found[platform] = _product(chosen)
     return found
 
 
-def lookup(client, game, row, igdb_days, today, codes=(), version_codes=None):
-    """Search the game's names until each version has its day, then the codes
-    of the versions still missing: {"status", "found", "by_code"}.
+def by_nsuid(products, platform, nsuid, anchor, today):
+    """The version's product among a title ID search's results: the full game with
+    that ID on the version's hardware, still on sale (a program ID can also name
+    a launcher no longer sold on its own, as a code can), with one day (as match)
+    not over a year old; None otherwise."""
+    oldest = today - timedelta(days=OLDEST_DAYS)
+    candidates = [product for product in products or () if product["platform"] == platform
+                  and product["nsuid"] == nsuid and not product.get("ended")
+                  and date.fromisoformat(product["date"]) >= oldest]
+    day = _one_day(candidates, anchor) if candidates else None
+    if day is None:
+        return None
+    return _product(sorted((product for product in candidates if product["date"] == day),
+                           key=lambda product: product["title"])[0])
 
-    version_codes: {platform: that version's own software codes (its US eShop
-    page's, its Nintendo Taiwan product's)}; by_code: the versions only their
-    codes found. A search that stops early (an error, a rate limit, the budget)
-    reports its status with the versions it did find.
+
+def lookup(client, game, row, igdb_days, today, codes=(), version_codes=None, nsuids=None):
+    """Search the title IDs the versions' program IDs found, then the game's
+    names until each other version has its day, then the codes of the versions
+    still missing: {"status", "found", "by_code", "by_app"}.
+
+    nsuids: {platform: the Japan eShop title ID the version's program ID found
+    (nintendo_apps)}; by_app: the versions found so. version_codes: {platform:
+    that version's own software codes (its US eShop page's, its Nintendo Taiwan
+    product's)}; by_code: the versions only their codes found. A search that
+    stops early (an error, a rate limit, the budget) reports its status with
+    the versions it did find.
     """
-    found, status = {}, "ok"
-    for name in queries(game):
+    found, status, by_app = {}, "ok", []
+    nsuids = {platform: nsuid for platform, nsuid in (nsuids or {}).items() if platform in igdb_days}
+    for platform, nsuid in sorted(nsuids.items()):
+        read = client.search_nsuid(nsuid)
+        if read["status"] != "ok":
+            status = read["status"]
+            break
+        if product := by_nsuid(read["products"], platform, nsuid, igdb_days[platform], today):
+            found[platform] = product
+            by_app.append(platform)
+    # The versions no program ID found a Japan product for, by name.
+    named = {platform: day for platform, day in igdb_days.items() if platform not in nsuids}
+    for name in queries(game) if status == "ok" and named else ():
         read = client.search(name)
         if read["status"] != "ok":
             status = read["status"]
             break
-        for platform, product in match(game, row, read["products"], igdb_days, today, codes).items():
+        for platform, product in match(game, row, read["products"], named, today, codes).items():
             found.setdefault(platform, product)
-        if set(found) == set(igdb_days):
+        if all(platform in found for platform in named):
             break
     wanted = {platform: {code for code in (version_codes or {}).get(platform) or () if _CODE.fullmatch(code)}
-              for platform in igdb_days if platform not in found}
+              for platform in named if platform not in found}
     software = sorted({code[:4] for values in wanted.values() for code in values})[:MAX_CODE_SEARCHES]
     by_code, coded = [], []
     for prefix in software if status == "ok" else ():
@@ -350,10 +393,10 @@ def lookup(client, game, row, igdb_days, today, codes=(), version_codes=None):
         if platform in chosen and chosen[platform].get("code"):
             found[platform] = chosen[platform]
             by_code.append(platform)
-    return {"status": status, "found": found, "by_code": by_code}
+    return {"status": status, "found": found, "by_code": by_code, "by_app": by_app}
 
 
-def is_due(state, release_day, today, codes=(), coded=()):
+def is_due(state, release_day, today, codes=(), coded=(), apps=None):
     """Every 3 days until the version's day, daily in its last 14 days, once after it.
 
     release_day is the soonest upcoming NS/NS2 day the calendar shows for the
@@ -366,7 +409,10 @@ def is_due(state, release_day, today, codes=(), coded=()):
     and one from before PLAYERS_SINCE once, for its player counts. One from
     before CODE_SEARCH_SINCE is repeated once where a version without a
     product has codes of its own (coded: those versions) to look for, unless
-    the game's day is over a year behind (no older product counts).
+    the game's day is over a year behind (no older product counts). apps:
+    {platform: (the Japan eShop title ID the version's program ID found, when
+    it was found)} (nintendo_apps): a check from before then is repeated once
+    when the version's product is not that one.
     """
     state = state or {}
     attempted, last = _day(state.get("attempted_at")), _day(state.get("checked_at"))
@@ -376,6 +422,11 @@ def is_due(state, release_day, today, codes=(), coded=()):
         return attempted is None or attempted < today
     if last is None or last > today:
         return True
+    for platform, (nsuid, since) in (apps or {}).items():
+        entry = state.get(platform)
+        product = entry.get("product") if isinstance(entry, dict) else None
+        if (product or {}).get("nsuid") != nsuid and _stamp(state["checked_at"]) < _stamp(since):
+            return True  # Once more, for the product the program ID found.
     products = [state[platform]["product"] for platform in PLATFORMS if isinstance(state.get(platform), dict)]
     if (today >= LANGUAGES_SINCE.date() and _stamp(state["checked_at"]) < LANGUAGES_SINCE
             and any("lang" not in product for product in products)):
@@ -607,8 +658,9 @@ def japan_release(product, confirmed_at, igdb_record, platform):
 
 
 def summary(due_count, reads, catalog_rows, request_count):
-    """Today's lookups (found_by_code: the versions only their codes found) and
-    the published versions showing a Japan day."""
+    """Today's lookups (found_by_code: the versions only their codes found;
+    found_by_app: those their program IDs' title IDs found) and the published
+    versions showing a Japan day."""
     outcomes = {}
     for read in reads:
         key = "found" if read["found"] else read["status"] if read["status"] != "ok" else "not_found"
@@ -619,7 +671,8 @@ def summary(due_count, reads, catalog_rows, request_count):
              for platform in PLATFORMS}
     return {"source": SEARCH_URL, "due_count": due_count, "checked_count": len(reads),
             "request_count": request_count, "outcomes": outcomes,
-            "found_by_code": sum(len(read.get("by_code") or ()) for read in reads), "japan_day_count": shown}
+            "found_by_code": sum(len(read.get("by_code") or ()) for read in reads),
+            "found_by_app": sum(len(read.get("by_app") or ()) for read in reads), "japan_day_count": shown}
 
 
 class NintendoJapanClient:
@@ -642,6 +695,12 @@ class NintendoJapanClient:
         if not isinstance(software, str) or not _SOFTWARE.fullmatch(software):
             return {"status": "unavailable", "products": None}
         return self._read({"fq": f"icode_s:{software}*", "limit": RESULT_LIMIT})
+
+    def search_nsuid(self, nsuid):
+        """The products with a Japan eShop title ID (one a program ID found), as search does."""
+        if not isinstance(nsuid, str) or not _NSUID.fullmatch(nsuid):
+            return {"status": "unavailable", "products": None}
+        return self._read({"fq": f"nsuid_s:{nsuid}", "limit": RESULT_LIMIT})
 
     def _read(self, params):
         if self.stopped:

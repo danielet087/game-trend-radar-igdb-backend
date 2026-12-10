@@ -737,6 +737,38 @@ def parse_languages(html, url, titles, *, platform):
             "official_title": title}
 
 
+def product_title(html, *, platform):
+    """The game a Hong Kong eShop product page is for: its JSON-LD game's name,
+    declared on that hardware (NS/NS2), or None when the page names no single
+    one (nintendo_apps: a product Nintendo Taiwan's pages do not list today)."""
+    if platform not in {"NS", "NS2"} or not isinstance(html, str) or len(html.encode("utf-8")) > MAX_HTML_BYTES:
+        return None
+    page = _Page()
+    try:
+        page.feed(html)
+    except (ValueError, RecursionError):
+        return None
+    found = set()
+    for kind, script in page.scripts:
+        if kind != "application/ld+json":
+            continue
+        try:
+            document = json.loads(script)
+        except (ValueError, RecursionError):
+            continue
+        for item in _jsonld_rows(document):
+            types = item.get("@type")
+            types = types if isinstance(types, list) else [types]
+            name = item.get("name")
+            if (any(value in {"Product", "VideoGame"} for value in types if isinstance(value, str))
+                    and isinstance(name, str) and item.get("gamePlatform")
+                    and _platform_matches(item["gamePlatform"], platform)):
+                name = " ".join(name.split())
+                if 0 < len(name) <= 240:
+                    found.add(name)
+    return found.pop() if len(found) == 1 else None
+
+
 class OfficialDescriptionClient:
     """Small optional stage: no redirects, retries, search, or credential use.
 

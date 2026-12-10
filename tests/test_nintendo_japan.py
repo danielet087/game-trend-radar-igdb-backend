@@ -166,7 +166,7 @@ def test_a_lookup_stops_once_every_version_has_its_day():
     assert english.names == ["ほの暮しの庭", "Village in the Shade"]
     # A search that stops early says why, with what it found.
     stopped = Client({"ほの暮しの庭": [item()], "Village in the Shade": {"status": "budget_exhausted", "products": None}})
-    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "by_code": [], "found": {
+    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "by_code": [], "by_app": [], "found": {
         "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": [], "players": None}}}
 
 
@@ -198,7 +198,7 @@ def test_a_version_its_names_miss_is_found_by_its_own_software_code():
     # Nintendo Taiwan's product is ACRDA, Japan's too; a code is searched as its software (ACRD*).
     client = Client({}, codes={"ACRD": [REVIVAL]})
     read = J.lookup(client, P4, {}, {"NS2": date(2027, 5, 20)}, TODAY, version_codes={"NS2": {"ACRDA"}})
-    assert read == {"status": "ok", "by_code": ["NS2"], "found": {"NS2": {
+    assert read == {"status": "ok", "by_code": ["NS2"], "by_app": [], "found": {"NS2": {
         "title": "ペルソナ４ リバイバル", "date": "2027-05-20", "nsuid": NSUID_2, "code": "ACRDA", "lang": [], "players": None}}}
     assert client.names == ["Persona 4 Revival", "code:ACRD"]
     # The same software in another region's code (Taiwan's ACPEB, Japan's ACPEA).
@@ -206,7 +206,7 @@ def test_a_version_its_names_miss_is_found_by_its_own_software_code():
                     version_codes={"NS2": {"ACRDB"}})["found"]["NS2"]["code"] == "ACRDA"
     # Without codes of its own, a version is not searched by code.
     plain = Client({}, codes={"ACRD": [REVIVAL]})
-    assert J.lookup(plain, P4, {}, {"NS2": None}, TODAY, {"ACRDA"}) == {"status": "ok", "found": {}, "by_code": []}
+    assert J.lookup(plain, P4, {}, {"NS2": None}, TODAY, {"ACRDA"}) == {"status": "ok", "found": {}, "by_code": [], "by_app": []}
     assert plain.names == ["Persona 4 Revival"]
 
 
@@ -257,11 +257,11 @@ def test_code_searches_stop_with_the_names_and_report_why():
     # A name search that did not answer: no code search.
     down = Client({"Persona 4 Revival": {"status": "unavailable", "products": None}}, codes={"ACRD": [REVIVAL]})
     assert J.lookup(down, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}}) == {
-        "status": "unavailable", "found": {}, "by_code": []}
+        "status": "unavailable", "found": {}, "by_code": [], "by_app": []}
     assert down.names == ["Persona 4 Revival"]
     stopped = Client({}, codes={"ACRD": {"status": "budget_exhausted", "products": None}})
     assert J.lookup(stopped, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}}) == {
-        "status": "budget_exhausted", "found": {}, "by_code": []}
+        "status": "budget_exhausted", "found": {}, "by_code": [], "by_app": []}
     # At most MAX_CODE_SEARCHES softwares a lookup.
     many = Client({})
     J.lookup(many, P4, {}, {"NS": None, "NS2": None}, TODAY,

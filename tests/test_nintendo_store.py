@@ -357,7 +357,7 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
     assert J.FIELD not in games[1001]
     assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
     assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
-                                        "outcomes": {"found": 1, "not_found": 1}, "found_by_code": 0,
+                                        "outcomes": {"found": 1, "not_found": 1}, "found_by_code": 0, "found_by_app": 0,
                                         "japan_day_count": {"NS": 0, "NS2": 1}}
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
     for forge in (lambda m, p: p["releases"][0].update(date="2026-11-18"),
@@ -550,7 +550,7 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert (release["date"], release["region"], release["official_source_url"]) == ("2026-11-30", "taiwan", PIXEL_PAGE)
     assert row["platform_language_support"]["NS"]["status"] == "confirmed"
     assert master["games"]["igdb:1003"][C.FIELD] == {"igdb_id": 1003, "links": {PIXEL_US: {
-        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}}}}
+        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}, "applications": {}}}}
     assert C.FIELD not in row and codes.urls == [PIXEL_US]
     assert status["nintendo_codes"] == {"source": C.SOURCE, "due_count": 1, "request_count": 1,
                                         "outcomes": {"ok": 1}, "guess_outcomes": {}, "games_with_codes": 1,
