@@ -163,8 +163,17 @@ class Schedules:
 
 
 class Prices:
-    def __init__(self, prices=None, status="ok"):
+    def __init__(self, prices=None, status="ok", sales=None, sales_status="ok"):
         self.prices, self.status, self.request_count, self.calls = prices, status, 0, []
+        self.sale_statuses, self.sales_status, self.sale_calls = sales or {}, sales_status, []
+
+    def sales(self, nsuids):
+        """Whether the Hong Kong eShop still sells them: on sale unless told otherwise."""
+        self.sale_calls.append(list(nsuids))
+        self.request_count += 1
+        if self.sales_status != "ok":
+            return {"status": self.sales_status, "sales": {}}
+        return {"status": "ok", "sales": {nsuid: self.sale_statuses.get(nsuid, "onsale") for nsuid in nsuids}}
 
     def fetch(self, nsuids):
         self.calls.append(list(nsuids))
@@ -795,6 +804,41 @@ def test_a_versions_program_id_finds_its_hong_kong_and_japan_eshop_products():
                                        apps=again, japan=Japan())
     assert not any(call[0] == "locate" for call in again.calls)
     assert master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]["nsuid"] == HERO_HK
+
+
+def test_a_product_the_hong_kong_eshop_no_longer_sells_is_not_used():
+    # 2026-12-10: Call of Duty: Modern Warfare 4's Switch 2 page leads to the free
+    # 「決勝時刻® (Call of Duty)」 app (70010000103440), which no page lists and Hong Kong no
+    # longer sells (the price service: sales_termination). The version keeps its US eShop page.
+    hero = pixel(name="Pixel Hero Scramble Plus", game_localizations=[], websites=[{"url": PIXEL_US}])
+    games = [metaphor(), ocarina(), hero]
+    apps = Apps({(HERO_APP, "HK"): HERO_HK}, {HERO_HK: (True, "像素英雄大亂鬥")})
+    prices = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}, sales={HERO_HK: "sales_termination"})
+    (master, public, status), _ = collected(games=games, codes=hero_codes(), apps=apps, prices=prices)
+    assert not S.nintendo_products(master["games"]["igdb:1003"].get(S.FIELD))
+    assert next(row for row in public["games"] if row["igdb_id"] == 1003)["platform_urls"] == {"NS": PIXEL_US}
+    assert prices.sale_calls == [[HERO_HK]] and HERO_HK not in prices.calls[0]
+    assert status["nintendo_apps"]["sale_check"] == {"status": "ok", "asked": 1, "ended": 1}
+    assert status["nintendo_apps"]["matched_by"]["NS"]["app"] == 0
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # Not known whether Hong Kong sells it (the price service did not answer): not used this
+    # run, asked again the next.
+    unread = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}, sales_status="unavailable")
+    (master, _, status), _ = collected(games=games, codes=hero_codes(), apps=Apps({(HERO_APP, "HK"): HERO_HK}),
+                                       prices=unread)
+    assert not S.nintendo_products(master["games"]["igdb:1003"].get(S.FIELD))
+    assert status["nintendo_apps"]["sale_check"] == {"status": "unavailable", "asked": 1, "ended": 0}
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    sold = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)})
+    (master, _, status), _ = collected(previous=master, checked_at=later, start=day, games=games, codes=hero_codes(),
+                                       apps=Apps(pages={HERO_HK: (True, "像素英雄大亂鬥")}), prices=sold)
+    assert master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]["nsuid"] == HERO_HK
+    assert sold.sale_calls == [[HERO_HK]]
+    # Bound: not asked again.
+    again = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)})
+    (master, _, _), _ = collected(previous=master, checked_at="2026-11-22T00:30:00Z", start=date(2026, 11, 22),
+                                  games=games, codes=hero_codes(), apps=Apps(), prices=again)
+    assert master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]["nsuid"] == HERO_HK and again.sale_calls == []
 
 
 def test_the_program_id_corrects_a_match_by_name_and_finds_a_taiwan_listed_product():

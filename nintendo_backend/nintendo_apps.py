@@ -36,7 +36,11 @@ Each product bound to a version of a game the site shows has its page checked
 every PAGE_DAYS (pages); one Hong Kong does not sell links to Nintendo Taiwan's
 site search, without a price (catalog; the owner, 12-07 13:31 「2. 改」). A
 product the redirect finds that no Nintendo Taiwan page lists today has its page
-read for its name (the page's JSON-LD game on that hardware).
+read for its name (the page's JSON-LD game on that hardware), and is used only
+once the price service says Hong Kong still sells it (not sales_termination,
+nintendo_eshop.NintendoPriceClient.sales; collect): a Switch 2 Call of Duty
+page's program ID leads to the free 「決勝時刻® (Call of Duty)」 app, no longer
+sold (2026-12-10).
 
 At most MAX_REQUESTS requests a run and MAX_SECONDS spent on them (pauses
 included), so the collection keeps its time when Nintendo answers slowly; what
@@ -284,12 +288,14 @@ def merge_page(state, game, nsuid, read, checked_at):
     return result
 
 
-def summary(due_count, reads, page_reads, request_count, versions):
+def summary(due_count, reads, page_reads, request_count, versions, sale_check=None):
     """The receipt: today's asks (outcomes; HK/JP found and not sold), page checks,
-    and the published versions by how their Taiwan and Hong Kong product was
-    matched (matched_by; unknown: matched before bindings kept it) and whether one
-    is found, still looked for or no longer (asia; versions: [(platform, the bound
-    product or None, searching)])."""
+    whether the Hong Kong eShop still sells the products found that no page lists
+    (sale_check: the price service asked about them before they are first bound;
+    ended: no longer sold, not used), and the published versions by how their
+    Taiwan and Hong Kong product was matched (matched_by; unknown: matched before
+    bindings kept it) and whether one is found, still looked for or no longer
+    (asia; versions: [(platform, the bound product or None, searching)])."""
     outcomes = {region: {} for region in REGIONS}
     for region, read in reads:
         key = ("found" if read["nsuid"] else "not_sold") if read["status"] == "ok" else read["status"]
@@ -308,7 +314,9 @@ def summary(due_count, reads, page_reads, request_count, versions):
     return {"source": APPS_URL.format("<program ID>", "<HK|JP>"), "due_count": due_count,
             "request_count": request_count,
             "outcomes": {region: dict(sorted(values.items())) for region, values in outcomes.items()},
-            "pages": dict(sorted(pages.items())), "matched_by": matched, "asia": asia}
+            "pages": dict(sorted(pages.items())),
+            "sale_check": sale_check or {"status": "ok", "asked": 0, "ended": 0},
+            "matched_by": matched, "asia": asia}
 
 
 class NintendoAppClient:

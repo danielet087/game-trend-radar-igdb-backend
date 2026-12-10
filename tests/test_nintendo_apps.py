@@ -235,6 +235,9 @@ def test_the_receipt_counts_asks_pages_bases_and_the_search():
         "source": "https://ec.nintendo.com/apps/<program ID>/<HK|JP>", "due_count": 5, "request_count": 9,
         "outcomes": {"HK": {"found": 1, "not_sold": 1}, "JP": {"not_sold": 1, "unavailable": 1}},
         "pages": {"not_sold": 1, "rate_limited": 1, "sold": 1},
+        "sale_check": {"status": "ok", "asked": 0, "ended": 0},
         "matched_by": {"NS": {"app": 1, "code": 1, "name": 0, "unknown": 1},
                        "NS2": {"app": 0, "code": 0, "name": 1, "unknown": 0}},
         "asia": {"NS": {"found": 3, "searching": 0, "stopped": 0}, "NS2": {"found": 1, "searching": 1, "stopped": 1}}}
+    sale = {"status": "ok", "asked": 2, "ended": 1}
+    assert A.summary(5, reads, pages, 9, versions, sale)["sale_check"] == sale

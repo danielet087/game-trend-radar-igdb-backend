@@ -81,20 +81,34 @@ def parse_price(row, now, currency=CURRENCY):
     return result
 
 
-def parse_prices(document, requested, now, country="HK"):
-    """{nsuid: price or None} for the requested IDs, or None when the reply is off."""
+def _rows(document, requested, country):
+    """{nsuid: its row} for the requested IDs, or None when the reply is off."""
     if (country not in COUNTRIES or not isinstance(document, dict) or document.get("country") != country
             or not isinstance(document.get("prices"), list)):
         return None
-    result = {}
+    rows = {}
     for row in document["prices"]:
         if not isinstance(row, dict) or type(row.get("title_id")) is not int:
             return None
         nsuid = str(row["title_id"])
-        if nsuid not in requested or nsuid in result:
+        if nsuid not in requested or nsuid in rows:
             return None
-        result[nsuid] = parse_price(row, now, COUNTRIES[country][0])
-    return result if set(result) == set(requested) else None
+        rows[nsuid] = row
+    return rows if set(rows) == set(requested) else None
+
+
+def parse_prices(document, requested, now, country="HK"):
+    """{nsuid: price or None} for the requested IDs, or None when the reply is off."""
+    rows = _rows(document, requested, country)
+    return None if rows is None else {nsuid: parse_price(row, now, COUNTRIES[country][0]) for nsuid, row in rows.items()}
+
+
+def parse_sales(document, requested, country="HK"):
+    """{nsuid: the price service's sales_status, or None} for the requested IDs,
+    or None when the reply is off."""
+    rows = _rows(document, requested, country)
+    return None if rows is None else {nsuid: row["sales_status"] if isinstance(row.get("sales_status"), str) else None
+                                      for nsuid, row in rows.items()}
 
 
 class NintendoPriceClient:
@@ -111,41 +125,54 @@ class NintendoPriceClient:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.request_count = 0
 
+    def _read(self, nsuids, parse):
+        """(ok|partial|unavailable|rate_limited, {nsuid: parse's value}), MAX_IDS a request."""
+        ids = sorted({value for value in nsuids if isinstance(value, str) and _NSUID.fullmatch(value)})
+        found, status = {}, "ok"
+        for offset in range(0, len(ids), MAX_IDS):
+            batch = ids[offset:offset + MAX_IDS]
+            if self.request_count >= MAX_REQUESTS:
+                status = "partial" if found else "unavailable"
+                break
+            self.request_count += 1
+            try:
+                response = self.session.get(PRICE_URL, params={"country": self.country, "lang": COUNTRIES[self.country][1],
+                                                                "ids": ",".join(batch)},
+                                            timeout=TIMEOUT_SECONDS, allow_redirects=False)
+            except requests.RequestException:
+                status = "partial" if found else "unavailable"
+                continue
+            if response.status_code == 429:
+                status = "rate_limited"
+                break
+            if response.status_code != 200 or len(response.content) > MAX_BYTES:
+                status = "partial" if found else "unavailable"
+                continue
+            try:
+                parsed = parse(response.json(), set(batch))
+            except ValueError:
+                parsed = None
+            if parsed is None:
+                status = "partial" if found else "unavailable"
+                continue
+            found.update(parsed)
+        if status == "unavailable" and found:
+            status = "partial"
+        return status if ids else "ok", found
+
     def fetch(self, nsuids):
         """{"status": ok|partial|unavailable|rate_limited, "prices": {nsuid: price or None}}."""
-        ids = sorted({value for value in nsuids if isinstance(value, str) and _NSUID.fullmatch(value)})
-        prices, status = {}, "ok"
         try:
-            for offset in range(0, len(ids), MAX_IDS):
-                batch = ids[offset:offset + MAX_IDS]
-                if self.request_count >= MAX_REQUESTS:
-                    status = "partial" if prices else "unavailable"
-                    break
-                self.request_count += 1
-                try:
-                    response = self.session.get(PRICE_URL, params={"country": self.country, "lang": COUNTRIES[self.country][1],
-                                                                    "ids": ",".join(batch)},
-                                                timeout=TIMEOUT_SECONDS, allow_redirects=False)
-                except requests.RequestException:
-                    status = "partial" if prices else "unavailable"
-                    continue
-                if response.status_code == 429:
-                    status = "rate_limited"
-                    break
-                if response.status_code != 200 or len(response.content) > MAX_BYTES:
-                    status = "partial" if prices else "unavailable"
-                    continue
-                try:
-                    parsed = parse_prices(response.json(), set(batch), self.clock(), self.country)
-                except ValueError:
-                    parsed = None
-                if parsed is None:
-                    status = "partial" if prices else "unavailable"
-                    continue
-                prices.update(parsed)
-            if status == "unavailable" and prices:
-                status = "partial"
-            return {"status": status if ids else "ok", "prices": prices}
+            status, prices = self._read(
+                nsuids, lambda document, batch: parse_prices(document, batch, self.clock(), self.country))
+            return {"status": status, "prices": prices}
         finally:
             if self._owns_session:
                 self.session.close()
+
+    def sales(self, nsuids):
+        """{"status": as fetch's, "sales": {nsuid: the price service's sales_status,
+        or None}}: sales_termination is a product the eShop no longer sells. Before
+        fetch, which closes the client's own session."""
+        status, sales = self._read(nsuids, lambda document, batch: parse_sales(document, batch, self.country))
+        return {"status": status, "sales": sales}

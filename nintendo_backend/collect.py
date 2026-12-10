@@ -377,7 +377,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         """{platform: the program IDs of the version's own US eShop pages} (nintendo_codes)."""
         found = nintendo_codes.version_applications(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
         return {platform: values for platform, values in found.items() if platform in platforms}
-    app_states, app_reads, page_reads, app_due = {}, [], [], None
+    app_states, app_reads, page_reads, app_due, sale_report = {}, [], [], None, None
 
     def app_state(key):
         return app_states.get(key, master["games"][key].get(nintendo_apps.FIELD))
@@ -510,12 +510,26 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             hong_kong[public["id"]] = nintendo_apps.found(app_state(public["id"]), applications(public["id"], codes), "HK")
         # A product a program ID found that no page lists today: a row of its own, by the
         # name its Hong Kong page gives (read once a day until it gives one) or the one
-        # stored with it.
+        # stored with it. Not one the Hong Kong eShop no longer sells (the price service's
+        # sales_termination, asked before it is first bound; not known: the next run): the
+        # version is matched by code or name instead, as nintendo_japan.by_nsuid skips one
+        # (2026-12-10: the Switch 2 Modern Warfare 4 page's program ID leads to the free
+        # 「決勝時刻® (Call of Duty)」 app, no longer sold; Modern Warfare 4 sells as bundles).
         listed_ids = {(row["platform"], row["nsuid"]) for row in taiwan_rows if row["nsuid"]}
+        new = {nsuid for key, found in hong_kong.items() for code, nsuid in found.items()
+               if (code, nsuid) not in listed_ids and (bound[key].get(code) or {}).get("nsuid") != nsuid}
+        sale_check = (nintendo_price_client.sales(sorted(new)) if new and nintendo_price_client is not None
+                      else {"status": "ok", "sales": dict.fromkeys(new)})
+        sale_ended = {nsuid for nsuid, sale in sale_check["sales"].items() if sale == "sales_termination"}
+        hong_kong = {key: {code: nsuid for code, nsuid in found.items() if nsuid not in sale_ended}
+                     for key, found in hong_kong.items()}
+        sale_report = {"status": sale_check["status"], "asked": len(new), "ended": len(sale_ended)}
         extra = {}
         for key, found in hong_kong.items():
             for code, nsuid in found.items():
                 if (code, nsuid) in listed_ids or (code, nsuid) in extra:
+                    continue
+                if nsuid in new and nsuid not in sale_check["sales"]:
                     continue
                 stored = bound[key].get(code) if (bound[key].get(code) or {}).get("nsuid") == nsuid else None
                 titles = list(stored["titles"]) if stored else []
@@ -721,7 +735,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             days = page_days(public, codes)
             versions += [(code, products.get(code), nintendo_apps.searching(days[code], today)) for code in codes]
         status["nintendo_apps"] = nintendo_apps.summary(app_due, app_reads, page_reads,
-                                                        nintendo_app_client.request_count, versions)
+                                                        nintendo_app_client.request_count, versions, sale_report)
     if code_report is not None:
         status["nintendo_codes"] = nintendo_codes.summary(
             code_report[0], code_report[1], [master["games"][row["id"]].get(nintendo_codes.FIELD) for row in catalog["games"]],
