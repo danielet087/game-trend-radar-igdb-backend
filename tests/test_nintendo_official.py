@@ -179,6 +179,45 @@ def test_a_product_claimed_by_code_goes_to_that_game():
     assert O.match(rows, twins, {"igdb:2": {"AB1CA"}, "igdb:3": {"AB1CA"}}) == {}
 
 
+def test_a_program_id_finds_the_product_before_a_code_or_a_name():
+    # 2026-12-10, ticket 任天堂港日eShop程式ID對應: 掘地求財：土給得 (NS2) leads to 70010000131073,
+    # the Nintendo Taiwan product its names and codes missed.
+    rows = O.products({SEARCH_URL: [searched(title="掘地求財：土給得", day="2026-12-04", nsuid="70010000131073", code="AB7QA"),
+                                    searched(title="Dig Dig", day="2026-12-04", nsuid="70010000000003", code="ZZ1ZA")]})
+    dig = {"igdb:1": (game("Dig Dig"), {}, {"NS2": date(2026, 12, 4)})}
+    assert O.match(rows, dig)["igdb:1"]["NS2"]["nsuid"] == "70010000000003"  # By name.
+    found = O.match(rows, dig, {"igdb:1": {"ZZ1ZA"}}, apps={"igdb:1": {"NS2": "70010000131073"}})
+    assert found["igdb:1"]["NS2"]["nsuid"] == "70010000131073" and found["igdb:1"]["NS2"]["matched_by"] == "app"
+    # A version its program ID found is matched by nothing else, even with no row for that product today.
+    assert O.match(rows, dig, {"igdb:1": {"ZZ1ZA"}}, apps={"igdb:1": {"NS2": "70010000999999"}}) == {}
+    # A product claimed by program ID goes to that game, before another's code or name.
+    other = {"igdb:2": (game("掘地求財：土給得"), {}, {"NS2": date(2026, 12, 4)})}
+    both = O.match(rows, {**dig, **other}, {"igdb:2": {"AB7QA"}}, apps={"igdb:1": {"NS2": "70010000131073"}})
+    assert both["igdb:1"]["NS2"]["nsuid"] == "70010000131073" and "igdb:2" not in both
+    # Another hardware's product is not the version's.
+    switch = {"igdb:1": (game("Dig Dig"), {}, {"NS": date(2026, 12, 4)})}
+    assert O.match(rows, switch, apps={"igdb:1": {"NS": "70010000131073"}}) == {}
+
+
+def test_a_program_ids_product_replaces_a_binding_by_code_or_name_and_stays_so():
+    rows = O.products({SEARCH_URL: [searched(title="鎖鏈獸 (CHAINED BEASTS)", nsuid="70010000115468", code="BCH3A"),
+                                    searched(title="Chained Beasts", nsuid="70010000000004", code="ZZ2ZA")]})
+    by_app = {**next(row for row in rows if row["nsuid"] == "70010000115468"), "matched_by": "app"}
+    by_code = {**next(row for row in rows if row["nsuid"] == "70010000000004"), "matched_by": "code"}
+    bound_code = {"nsuid": "70010000000004", "matched_by": "code"}
+    # Today's program ID match corrects a binding by code.
+    assert O.follow(rows, {"igdb:1": {"NS2": by_app}}, {"igdb:1": {"NS2": bound_code}})["igdb:1"]["NS2"] == by_app
+    # A binding by program ID is followed over today's code match, and keeps its basis.
+    bound_app = {"nsuid": "70010000115468", "matched_by": "app"}
+    followed = O.follow(rows, {"igdb:1": {"NS2": by_code}}, {"igdb:1": {"NS2": bound_app}})["igdb:1"]["NS2"]
+    assert followed["nsuid"] == "70010000115468" and followed["matched_by"] == "app"
+    same = {**by_app, "matched_by": "name"}
+    assert O.follow(rows, {"igdb:1": {"NS2": same}}, {"igdb:1": {"NS2": bound_app}})["igdb:1"]["NS2"]["matched_by"] == "app"
+    # A product another game claims today by program ID is not followed.
+    assert O.follow(rows, {"igdb:2": {"NS2": by_app}}, {"igdb:1": {"NS2": {"nsuid": "70010000115468"}}}) == {
+        "igdb:2": {"NS2": by_app}}
+
+
 def product(**changes):
     return {"nsuid": "70010000105918", "titles": ["暗喻幻想：ReFantazio（Metaphor: ReFantazio）"],
             "tw_title": "暗喻幻想：ReFantazio（Metaphor: ReFantazio）", "hk_title": None,

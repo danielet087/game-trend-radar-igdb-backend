@@ -418,11 +418,30 @@ def tiny_quest():
                     platforms=(167,), websites=[{"url": PS5_REQUEST.replace("en-tw", "en-us")}])
 
 
+class Pages:
+    """The Hong Kong eShop pages of the bound products (nintendo_apps): all on sale."""
+    def __init__(self):
+        self.request_count, self.pages = 0, []
+
+    def locate(self, application, region):
+        raise AssertionError("no program IDs here")
+
+    def page(self, nsuid, platform, title=False):
+        self.request_count += 1
+        self.pages.append(nsuid)
+        return {"status": "ok", "sold": True, "title": None}
+
+
 def test_a_game_off_the_list_is_listed_by_its_console_pages_day_and_the_receipt_names_it():
     games = [metaphor(), boltgun(), paws(), tiny_quest()]
-    store = Store()
+    store, pages = Store(), Pages()
     master, public, status = collect(API(deepcopy(games)), start=START, checked_at=CHECKED,
-                                     nintendo_schedule_client=Schedules(), playstation_client=store)
+                                     nintendo_schedule_client=Schedules(), playstation_client=store,
+                                     nintendo_app_client=pages)
+    # The shown games' bound products have their Hong Kong pages checked (Boltgun 2, listed by
+    # this run, the next day); the PlayStation receipt is built as before.
+    assert pages.pages == [METAPHOR] and status["nintendo_apps"]["pages"] == {"sold": 1}
+    assert status["playstation_investigation"]["due_count"] == 1
     shown = {row["id"]: row for row in public["games"]}
     # Boltgun 2: IGDB gives November only; Nintendo Taiwan's schedule gives the 20th.
     assert [(r["platform"], r["date"], r["region"]) for r in shown["igdb:2001"]["releases"]] == [("NS2", "2026-11-20", "taiwan")]

@@ -522,10 +522,11 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 page = nintendo_apps.page(app_state(key), nsuid) or {}
                 if (not titles and not page.get("title") and nintendo_app_client is not None
                         and nintendo_apps.title_due(app_state(key), nsuid, today)):
-                    checked = nintendo_app_client.page(nsuid, code, title=True)
-                    if checked["status"] != "budget_exhausted":
-                        page_reads.append(checked)
-                        app_states[key] = nintendo_apps.merge_page(app_state(key), games[key][0], nsuid, checked, checked_at)
+                    page_read = nintendo_app_client.page(nsuid, code, title=True)
+                    if page_read["status"] != "budget_exhausted":
+                        page_reads.append(page_read)
+                        app_states[key] = nintendo_apps.merge_page(app_state(key), games[key][0], nsuid, page_read,
+                                                                   checked_at)
                         page = nintendo_apps.page(app_state(key), nsuid) or {}
                 if page.get("title") and page["title"] not in titles:
                     titles.insert(0, page["title"])
@@ -560,11 +561,11 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                         last = (nintendo_apps.page(app_state(key), product["nsuid"]) or {}).get("attempted_at") or ""
                         due.append(((bool(last), last, key, code), key, code, product["nsuid"]))
             for _, key, code, nsuid in sorted(due, key=lambda item: item[0]):
-                checked = nintendo_app_client.page(nsuid, code)
-                if checked["status"] == "budget_exhausted":
+                page_read = nintendo_app_client.page(nsuid, code)
+                if page_read["status"] == "budget_exhausted":
                     break  # Not checked this run: still due.
-                page_reads.append(checked)
-                app_states[key] = nintendo_apps.merge_page(app_state(key), games[key][0], nsuid, checked, checked_at)
+                page_reads.append(page_read)
+                app_states[key] = nintendo_apps.merge_page(app_state(key), games[key][0], nsuid, page_read, checked_at)
         # The Hong Kong eShop's prices for the matched products of the games whose
         # prices are read now (price_until), a few requests in all.
         price_read = None
