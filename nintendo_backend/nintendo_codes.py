@@ -17,8 +17,11 @@ both), so a code is matched on either hardware.
 Each link is read once and its codes are kept while IGDB links that page. IGDB
 is read every day, so a link it adds or changes is read the same day. A page
 that did not answer is read again the next day; one without a code (gone, or no
-product code) after MISSING_RETRY_DAYS. At most MAX_REQUESTS pages a run, with a
-pause between them; a 429 stops the run's reads.
+product code) after MISSING_RETRY_DAYS. At most MAX_REQUESTS pages a run and
+MAX_SECONDS spent on them (pauses included: on 2026-12-10 the pages took up to 12
+seconds each, and the first run with program IDs reads every page once more), with
+a pause between them; what they do not reach is read the next run. A 429 stops the
+run's reads.
 
 The same product lists the languages it supports (supportedLanguages; the page
 shows them as 「Supported languages」). The owner (2026-12-08, Hitman:
@@ -68,6 +71,7 @@ FIELD = "nintendo_codes"
 SOURCE = "https://www.nintendo.com/us/store/"
 STORE_URL = "https://www.nintendo.com/us/store/products/{}/"
 MAX_REQUESTS = 120
+MAX_SECONDS = 240
 PAUSE_SECONDS = 1.0
 TIMEOUT_SECONDS = 20
 MAX_BYTES = 3_000_000
@@ -511,21 +515,31 @@ def summary(due_count, reads, states, request_count, guess_reads=()):
 
 
 class NintendoCodeClient:
-    """US eShop product pages: at most MAX_REQUESTS a run, a pause between them, no retries."""
-    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, pause=PAUSE_SECONDS, sleep=time.sleep):
+    """US eShop product pages: at most MAX_REQUESTS a run and MAX_SECONDS spent on
+    them, a pause between them, no retries."""
+    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, max_seconds=MAX_SECONDS, pause=PAUSE_SECONDS,
+                 sleep=time.sleep, clock=time.monotonic):
         self.session = session or requests.Session()
         self._owns_session = session is None
         if self._owns_session:
             self.session.trust_env = False
-        self.max_requests, self.pause, self.sleep = max_requests, pause, sleep
-        self.request_count, self.stopped = 0, None
+        self.max_requests, self.max_seconds, self.pause, self.sleep, self.clock = (
+            max_requests, max_seconds, pause, sleep, clock)
+        self.request_count, self.stopped, self.seconds = 0, None, 0.0
 
     def read(self, url):
         """{"status": ok|missing|unavailable|rate_limited|budget_exhausted, "codes": [...] or None}."""
         if self.stopped:
             return {"status": self.stopped, "codes": None}
-        if self.request_count >= self.max_requests:
+        if self.request_count >= self.max_requests or self.seconds >= self.max_seconds:
             return {"status": "budget_exhausted", "codes": None}
+        start = self.clock()
+        try:
+            return self._read(url)
+        finally:
+            self.seconds += self.clock() - start
+
+    def _read(self, url):
         if self.request_count:
             self.sleep(self.pause)
         self.request_count += 1

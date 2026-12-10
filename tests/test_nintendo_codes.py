@@ -113,6 +113,12 @@ def test_a_rate_limit_stops_the_runs_reads_and_the_budget_ends_them():
     budget = C.NintendoCodeClient(Session(Response(text=page())), max_requests=1, sleep=lambda _: None)
     assert budget.read(HELA)["status"] == "ok"
     assert budget.read(HELA) == {"status": "budget_exhausted", "codes": None} and budget.request_count == 1
+    # So is the time spent on them (pauses included): on 2026-12-10 a page took up to 12 seconds.
+    ticks = iter(range(0, 1000, 150))
+    slow = C.NintendoCodeClient(Session(Response(text=page()), Response(text=page())), max_seconds=250,
+                                sleep=lambda _: None, clock=lambda: next(ticks))
+    assert [slow.read(HELA)["status"] for _ in range(3)] == ["ok", "ok", "budget_exhausted"]
+    assert slow.request_count == 2 and slow.seconds == 300
 
 
 def read(status, codes=None, languages=None):
