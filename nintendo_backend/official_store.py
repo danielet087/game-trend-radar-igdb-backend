@@ -109,7 +109,8 @@ ANSWERS = {"confirmed", "unconfirmed", "no_url"}
 OUTCOMES = ANSWERS | {"unavailable", "rate_limited", "budget_exhausted"}
 EVIDENCE_TYPES = {"official_product_languages", "official_chinese_unspecified", "official_concept_release_time"}
 NINTENDO_PLATFORMS = ("NS", "NS2")
-MATCH_BASES = ("code", "name")
+# How a product was matched: by program ID (nintendo_apps), software code or name.
+MATCH_BASES = ("app", "code", "name")
 NINTENDO_OUTCOMES = {"confirmed", "unconfirmed", "unavailable", "rate_limited"}
 # A matched product's Hong Kong eShop page is read for its languages every 3
 # days until the platform's release day, weekly after it; the list is shown
@@ -388,8 +389,8 @@ def valid_product(value):
             return None
     result = {"nsuid": value["nsuid"], "titles": list(titles), "tw_title": value.get("tw_title"),
               "hk_title": value.get("hk_title"), "matched_at": value["matched_at"]}
-    # How it was matched (by software code or by name); products matched before
-    # 2026-12-08 do not say.
+    # How it was matched (by program ID, software code or name); products matched
+    # before 2026-12-08 do not say.
     if value.get("matched_by") in MATCH_BASES:
         result["matched_by"] = value["matched_by"]
     return result

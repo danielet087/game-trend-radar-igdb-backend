@@ -17,8 +17,11 @@ both), so a code is matched on either hardware.
 Each link is read once and its codes are kept while IGDB links that page. IGDB
 is read every day, so a link it adds or changes is read the same day. A page
 that did not answer is read again the next day; one without a code (gone, or no
-product code) after MISSING_RETRY_DAYS. At most MAX_REQUESTS pages a run, with a
-pause between them; a 429 stops the run's reads.
+product code) after MISSING_RETRY_DAYS. At most MAX_REQUESTS pages a run and
+MAX_SECONDS spent on them (pauses included: on 2026-12-10 the pages took up to 12
+seconds each, and the first run with program IDs reads every page once more), with
+a pause between them; what they do not reach is read the next run. A 429 stops the
+run's reads.
 
 The same product lists the languages it supports (supportedLanguages; the page
 shows them as 「Supported languages」). The owner (2026-12-08, Hitman:
@@ -40,6 +43,13 @@ with one of the game's names, out within a year of the version's day
 Japan's (store_links), and its codes and languages count as a linked page's. It
 is looked for until GUESS_AFTER_DAYS after the version's day: daily from
 NEAR_WINDOW_DAYS before that day, every FAR_INTERVAL_DAYS before then.
+
+The page's product also gives its program ID (applicationId; 2026-12-10,
+ticket 任天堂港日eShop程式ID對應): one per software, shared by the Hong Kong and
+Japan eShops' products of the same software (nintendo_apps). A Switch program
+ID starts 0100, a Switch 2 one 0400; a Nintendo Switch 2 Edition's page gives
+the Switch game's (version_applications leaves it out). A page with a code
+read before program IDs were kept is read once more.
 """
 from __future__ import annotations
 
@@ -61,6 +71,7 @@ FIELD = "nintendo_codes"
 SOURCE = "https://www.nintendo.com/us/store/"
 STORE_URL = "https://www.nintendo.com/us/store/products/{}/"
 MAX_REQUESTS = 120
+MAX_SECONDS = 240
 PAUSE_SECONDS = 1.0
 TIMEOUT_SECONDS = 20
 MAX_BYTES = 3_000_000
@@ -77,7 +88,7 @@ HARDWARE = {"HAC": "NS", "BEE": "NS2"}
 # a Switch 2 Edition's, for a game on both (guesses).
 GUESS_SUFFIXES = {"NS": ("switch",), "NS2": ("switch-2", "nintendo-switch-2-edition-switch-2")}
 # Looked for until this many days after the version's day, that day included,
-# like a Japan-only day (collect.JAPAN_ONLY_DAYS); daily from NEAR_WINDOW_DAYS
+# like a Taiwan or Hong Kong product (nintendo_apps.SEARCH_DAYS); daily from NEAR_WINDOW_DAYS
 # before it, every FAR_INTERVAL_DAYS before then or with no day.
 GUESS_AFTER_DAYS = 30
 NEAR_WINDOW_DAYS, FAR_INTERVAL_DAYS = nintendo_japan.NEAR_WINDOW_DAYS, nintendo_japan.FAR_INTERVAL_DAYS
@@ -101,6 +112,9 @@ LANGUAGE_CODES = {
 TAIPEI = ZoneInfo("Asia/Taipei")
 _PATH = re.compile(r"/(?:us/|US/)?store/products/([a-z0-9][a-z0-9-]{0,150})/?|/games/detail/([a-z0-9][a-z0-9-]{0,150})/?")
 _PRODUCT_CODE = re.compile(r"(?:HAC|BEE)P[A-Z0-9]{5}")
+_APPLICATION = re.compile(r"0[14]00[0-9a-f]{12}")
+# A version's own program IDs start so (a Switch 2 Edition's page gives a Switch one).
+APPLICATION_PREFIXES = {"NS": "0100", "NS2": "0400"}
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__" type="application/json"[^>]*>(.*?)</script>', re.S)
 _RELEASE_DAY = re.compile(r"(\d{4}-\d{2}-\d{2})(?:T[0-9:.]+(?:Z|[+-]\d{2}:\d{2}))?")
 _MARKS = str.maketrans("", "", "™®©℠")
@@ -214,7 +228,8 @@ def parse_codes(html, url):
 def parse_product(html, url):
     """{"codes": the page's own product codes, "languages": {code: the language
     names its product lists}, "titles": {code: its name}, "days": {code: its
-    release day}}, or None when the page has no product data at all."""
+    release day}, "applications": {code: its program ID}}, or None when the
+    page has no product data at all."""
     found = _NEXT_DATA.search(html) if isinstance(html, str) else None
     if not found:
         return None
@@ -228,7 +243,7 @@ def parse_product(html, url):
     if not isinstance(state, dict):
         return None
     key = url.rstrip("/").rsplit("/", 1)[-1]
-    codes, languages, titles, days = [], {}, {}, {}
+    codes, languages, titles, days, applications = [], {}, {}, {}, {}
     for value in state.values():
         if isinstance(value, dict) and value.get("__typename") == "Product" and value.get("urlKey") == key:
             code = value.get("productCode")
@@ -243,10 +258,14 @@ def parse_product(html, url):
                     titles[code] = " ".join(title.split())
                 if code not in days and (day := _release_day(value.get("releaseDate"))):
                     days[code] = day
+                application = value.get("applicationId")
+                if code not in applications and isinstance(application, str) and _APPLICATION.fullmatch(application):
+                    applications[code] = application
     if len(codes) > MAX_CODES:
         return None
     return {"codes": sorted(codes), "languages": {code: languages[code] for code in sorted(languages)},
-            "titles": {code: titles[code] for code in sorted(titles)}, "days": {code: days[code] for code in sorted(days)}}
+            "titles": {code: titles[code] for code in sorted(titles)}, "days": {code: days[code] for code in sorted(days)},
+            "applications": {code: applications[code] for code in sorted(applications)}}
 
 
 def _release_day(value):
@@ -258,8 +277,9 @@ def _release_day(value):
 
 
 def _valid_entry(entry, now):
-    # A read from before the languages were kept (2026-12-08) has none.
-    if not isinstance(entry, dict) or set(entry) - {"languages"} != {"codes", "checked_at", "attempted_at"}:
+    # A read from before the languages were kept (2026-12-08) has none; one from
+    # before the program IDs were (2026-12-10), none of those.
+    if not isinstance(entry, dict) or set(entry) - {"languages", "applications"} != {"codes", "checked_at", "attempted_at"}:
         return None
     codes, checked, attempted = entry["codes"], entry["checked_at"], _stamp(entry["attempted_at"])
     if (not isinstance(codes, list) or len(codes) > MAX_CODES or len(set(codes)) != len(codes)
@@ -275,6 +295,12 @@ def _valid_entry(entry, now):
                 or any(_names(names) != names for names in languages.values())):
             return None
         result["languages"] = deepcopy(languages)
+    if "applications" in entry:
+        applications = entry["applications"]
+        if (checked is None or not isinstance(applications, dict) or set(applications) - set(codes)
+                or any(not isinstance(value, str) or not _APPLICATION.fullmatch(value) for value in applications.values())):
+            return None
+        result["applications"] = dict(applications)
     return result
 
 
@@ -300,8 +326,8 @@ def validated_state(game, state, checked_at, guessed=None):
 def due_links(game, state, today, guessed=None, days=None):
     """The game's links to read today: new ones, ones that did not answer
     (the next day), ones without a code (after MISSING_RETRY_DAYS); a page with
-    a code once more when it was read before its languages were kept, and
-    again after LANGUAGE_RETRY_DAYS while its product lists none.
+    a code once more when it was read before its languages or program IDs were
+    kept, and again after LANGUAGE_RETRY_DAYS while its product lists no languages.
 
     guessed: {url: platform}, the pages guessed for the versions with no
     other shop; days: {platform: the version's day, or None}. A guessed
@@ -324,9 +350,10 @@ def due_links(game, state, today, guessed=None, days=None):
             if attempted < today:
                 due.append(url)
         elif entry["codes"]:
-            # A code stays while IGDB links the page; its languages are read until it lists some.
-            if "languages" not in entry or (not any(entry["languages"].values())
-                                            and (today - checked).days >= LANGUAGE_RETRY_DAYS):
+            # A code stays while IGDB links the page; its languages are read until it lists
+            # some, and its program IDs once.
+            if "languages" not in entry or "applications" not in entry or (
+                    not any(entry["languages"].values()) and (today - checked).days >= LANGUAGE_RETRY_DAYS):
                 due.append(url)
         elif url in guessed:
             near = day is not None and (day - today).days <= NEAR_WINDOW_DAYS
@@ -347,10 +374,12 @@ def merge(state, game, reads, checked_at, guessed=()):
         if read and read["status"] == "missing" and entry and entry["codes"]:
             # Gone or moved since its code was read: the code stays while IGDB links
             # the page (or the game's name leads to it).
-            entry = {**entry, "languages": entry.get("languages") or {}, "checked_at": checked_at,
+            entry = {**entry, "languages": entry.get("languages") or {},
+                     "applications": entry.get("applications") or {}, "checked_at": checked_at,
                      "attempted_at": checked_at}
         elif read and read["status"] in ANSWERS:
             entry = {"codes": list(read["codes"]), "languages": deepcopy(read.get("languages") or {}),
+                     "applications": dict(read.get("applications") or {}),
                      "checked_at": checked_at, "attempted_at": checked_at}
         elif read and read["status"] in {"unavailable", "rate_limited"}:
             entry = {"codes": [], "checked_at": None, **(entry or {}), "attempted_at": checked_at}
@@ -373,6 +402,21 @@ def version_codes(state):
             if platform := HARDWARE.get(code[:3]):
                 result.setdefault(platform, set()).add(software_code(code))
     return result
+
+
+def version_applications(state):
+    """{platform: the program IDs of that version's own products}: by each
+    product code's hardware, a Switch one (0100…) for NS, a Switch 2 one
+    (0400…) for NS2. A Nintendo Switch 2 Edition's page gives the Switch game's
+    program ID for its Switch 2 product code: it is no Switch 2 version's own
+    (it leads to the Switch product), so it is left out."""
+    result = {}
+    for entry in ((state or {}).get("links") or {}).values():
+        for code, application in (entry.get("applications") or {}).items():
+            platform = HARDWARE.get(code[:3])
+            if platform and application.startswith(APPLICATION_PREFIXES[platform]):
+                result.setdefault(platform, set()).add(application)
+    return {platform: sorted(values) for platform, values in result.items()}
 
 
 def accept_guess(read, game, platform, day, today):
@@ -471,21 +515,31 @@ def summary(due_count, reads, states, request_count, guess_reads=()):
 
 
 class NintendoCodeClient:
-    """US eShop product pages: at most MAX_REQUESTS a run, a pause between them, no retries."""
-    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, pause=PAUSE_SECONDS, sleep=time.sleep):
+    """US eShop product pages: at most MAX_REQUESTS a run and MAX_SECONDS spent on
+    them, a pause between them, no retries."""
+    def __init__(self, session=None, *, max_requests=MAX_REQUESTS, max_seconds=MAX_SECONDS, pause=PAUSE_SECONDS,
+                 sleep=time.sleep, clock=time.monotonic):
         self.session = session or requests.Session()
         self._owns_session = session is None
         if self._owns_session:
             self.session.trust_env = False
-        self.max_requests, self.pause, self.sleep = max_requests, pause, sleep
-        self.request_count, self.stopped = 0, None
+        self.max_requests, self.max_seconds, self.pause, self.sleep, self.clock = (
+            max_requests, max_seconds, pause, sleep, clock)
+        self.request_count, self.stopped, self.seconds = 0, None, 0.0
 
     def read(self, url):
         """{"status": ok|missing|unavailable|rate_limited|budget_exhausted, "codes": [...] or None}."""
         if self.stopped:
             return {"status": self.stopped, "codes": None}
-        if self.request_count >= self.max_requests:
+        if self.request_count >= self.max_requests or self.seconds >= self.max_seconds:
             return {"status": "budget_exhausted", "codes": None}
+        start = self.clock()
+        try:
+            return self._read(url)
+        finally:
+            self.seconds += self.clock() - start
+
+    def _read(self, url):
         if self.request_count:
             self.sleep(self.pause)
         self.request_count += 1
@@ -509,7 +563,7 @@ class NintendoCodeClient:
         if not found or not found["codes"]:
             return {"status": "missing", "codes": []}
         return {"status": "ok", "codes": found["codes"], "languages": found["languages"],
-                "titles": found["titles"], "days": found["days"]}
+                "titles": found["titles"], "days": found["days"], "applications": found["applications"]}
 
     def close(self):
         if self._owns_session:

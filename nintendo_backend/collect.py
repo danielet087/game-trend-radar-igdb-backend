@@ -18,8 +18,9 @@ from . import popularity
 from .languages import load_combined_registry as load_language_registry
 from .taiwan_releases import load_combined_registry as load_release_registry
 from .playstation import PlayStationStoreClient, taiwan_store_urls
-from . import exchange_rates, nintendo_codes, nintendo_japan, nintendo_official, official_store
+from . import exchange_rates, nintendo_apps, nintendo_codes, nintendo_japan, nintendo_official, official_store
 from .exchange_rates import ExchangeRateClient
+from .nintendo_apps import NintendoAppClient
 from .nintendo_codes import NintendoCodeClient
 from .nintendo_eshop import NintendoPriceClient
 from .nintendo_japan import NintendoJapanClient
@@ -168,22 +169,6 @@ def load_existing(path):
     return existing
 
 
-# A version with Nintendo Japan's day alone (no Taiwan or Hong Kong product) is
-# looked for on the Taiwan and Hong Kong lists until this many days after that
-# day, that day included; then it keeps Japan's day and shop (the owner,
-# 2026-12-06 21:05: 「後端還會持續追蹤一個月 有沒有台灣、香港商店頁／則一個月後
-# 就停止追蹤 只保留日本商店頁」).
-JAPAN_ONLY_DAYS = 30
-
-
-def japan_only_done(official, japan, platform, checked_at, today):
-    """Whether a version's Japan-only day is over a month behind it."""
-    if any(code == platform for code, _ in official_store.nintendo_products(official)):
-        return False
-    product, _ = nintendo_japan.current(japan, platform, checked_at)
-    return bool(product) and today > date.fromisoformat(product["date"]) + timedelta(days=JAPAN_ONLY_DAYS)
-
-
 def nintendo_reads(taiwan_client, schedule_client, search_client=None):
     """Today's Nintendo pages: {page URL: {"status", "entries"}} (entries in the schedules' shape)."""
     unread = {"status": "unavailable", "entries": None}
@@ -211,7 +196,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             playstation_client=None, official_description_client=None, nintendo_taiwan_client=None,
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
             nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
-            nintendo_japan_price_client=None, exchange_rate_client=None, requested_ids=()):
+            nintendo_japan_price_client=None, exchange_rate_client=None, nintendo_app_client=None,
+            requested_ids=()):
     """requested_ids: IGDB games looked up whatever their days (the run passes
     popularity.REQUESTED_GAMES, the games the owner asked for).
     nintendo_page_client: an OfficialDescriptionClient for the matched products'
@@ -221,7 +207,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     nintendo_search_client: Nintendo Taiwan's site search (nintendo_taiwan_search).
     nintendo_code_client: the US eShop pages IGDB links, for software codes (nintendo_codes).
     nintendo_japan_price_client: the Japan eShop's prices, in yen (nintendo_eshop, country JP).
-    exchange_rate_client: the day's Hong Kong dollar and yen rates to Taiwan dollars (exchange_rates)."""
+    exchange_rate_client: the day's Hong Kong dollar and yen rates to Taiwan dollars (exchange_rates).
+    nintendo_app_client: Nintendo's program ID redirects and Hong Kong eShop pages (nintendo_apps)."""
     client.verify_platforms()
     end = start + timedelta(days=365)
     # The year branch also retains month/quarter/year dates overlapping the window.
@@ -257,13 +244,13 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     except CollectionError as error:
         popscore = None
         popscore_report.update(status="previous_values", reason=error.reason)
-    def build(store_states=None, japan_states=None, code_states=None):
+    def build(store_states=None, japan_states=None, code_states=None, app_states=None):
         return build_documents(raw_games, start=start, checked_at=checked_at, previous=previous,
                                retained_unavailable_ids=retained_ids, popscore=popscore,
                                name_registry=name_registry,
                                release_registry=release_registry,
                                language_registry=language_registry, store_states=store_states,
-                               japan_states=japan_states, code_states=code_states,
+                               japan_states=japan_states, code_states=code_states, app_states=app_states,
                                source={"discovery_release_count": len(releases), "request_count": client.request_count,
                                        "retry_count": client.retry_count, "platform_ids_verified": [130, 167, 508],
                                        "game_lookup": lookup_report,
@@ -385,6 +372,51 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
 
     def software_codes(key):
         return nintendo_codes.codes(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
+
+    def applications(key, platforms):
+        """{platform: the program IDs of the version's own US eShop pages} (nintendo_codes)."""
+        found = nintendo_codes.version_applications(code_states.get(key, master["games"][key].get(nintendo_codes.FIELD)))
+        return {platform: values for platform, values in found.items() if platform in platforms}
+    app_states, app_reads, page_reads, app_due, sale_report = {}, [], [], None, None
+
+    def app_state(key):
+        return app_states.get(key, master["games"][key].get(nintendo_apps.FIELD))
+
+    def page_days(public, platforms):
+        """Each version's day on the game page (also one before the calendar), or None."""
+        return {code: next((date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])
+                            if r["platform"] == code), None) for code in platforms}
+    if nintendo_app_client is not None:
+        # Nintendo's redirects for the program IDs of the versions looked for
+        # (nintendo_apps): Hong Kong's and Japan's eShop product for each; the
+        # listed games first, upcoming games first, the soonest first.
+        due = []
+        for public, versions, turn in tracked:
+            raw = raw_by_key.get(public["id"])
+            platforms = [code for code in nintendo_japan.PLATFORMS if code in versions]
+            if raw is None or not platforms or not (found := applications(public["id"], platforms)):
+                continue
+            key, row = public["id"], master["games"][public["id"]]
+            has = {"HK": {code for code, _ in official_store.nintendo_products(states.get(key, row.get(official_store.FIELD)))},
+                   "JP": {code for code in platforms
+                          if (nintendo_japan.current(row.get(nintendo_japan.FIELD), code, checked_at)[0] or {}).get("nsuid")}}
+            days = page_days(public, platforms)
+            asks = [(application, region) for code, values in found.items() for application in values
+                    for region in nintendo_apps.REGIONS
+                    if nintendo_apps.is_due(app_state(key), application, region, days[code], today, code in has[region])]
+            if asks:
+                due.append(((turn, off_request(turn, raw), *_code_order(public, raw, today)), key, raw, asks))
+        for _, key, raw, asks in sorted(due, key=lambda item: item[0]):
+            state = app_state(key)
+            for application, region in asks:
+                read = nintendo_app_client.locate(application, region)
+                if read["status"] == "budget_exhausted":
+                    break  # Not asked this run: still due.
+                app_reads.append((region, read))
+                state = nintendo_apps.merge_answer(state, raw, application, region, read, checked_at)
+            if state != master["games"][key].get(nintendo_apps.FIELD):
+                app_states[key] = state
+        app_due = sum(len(item[3]) for item in due)
     # Nintendo's Taiwan and Hong Kong pages, read once for every NS/NS2 game looked
     # for; before Nintendo Japan, which also looks for a version by the software
     # code Nintendo Taiwan gives its product (version_codes).
@@ -417,19 +449,25 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             upcoming = [day for day in shown if day >= today]
             release = upcoming[0] if upcoming else (shown[-1] if shown else None)
             coded = [code for code in codes if code in version_codes(public["id"])]
-            if nintendo_japan.is_due(state, release, today, software_codes(public["id"]), coded):
+            # The Japan eShop title IDs the versions' program IDs found (nintendo_apps).
+            found = applications(public["id"], codes)
+            since = nintendo_apps.found_at(app_state(public["id"]), found, "JP")
+            apps = {code: (nsuid, since[code]) for code, nsuid in
+                    nintendo_apps.found(app_state(public["id"]), found, "JP").items()}
+            if nintendo_japan.is_due(state, release, today, software_codes(public["id"]), coded, apps):
                 # The listed games first: upcoming games first, the soonest first;
                 # never-answered games before others of the same day.
                 last = (state or {}).get("checked_at") or ""
                 distance = abs((release - today).days) if release else 0
                 due.append(((turn, off_request(turn, raw), release is None, not upcoming, distance, bool(last),
-                             last, -(raw.get("hypes") or 0), raw["id"]), public, raw, codes))
+                             last, -(raw.get("hypes") or 0), raw["id"]), public, raw, codes,
+                            {code: nsuid for code, (nsuid, _) in apps.items()}))
         japan_reads = []
-        for order, public, raw, codes in sorted(due, key=lambda item: item[0]):
+        for order, public, raw, codes, nsuids in sorted(due, key=lambda item: item[0]):
             # IGDB's own day for each version (also when the calendar shows another).
             read = nintendo_japan.lookup(nintendo_japan_client, raw, master["games"][public["id"]],
                                          igdb_days(public, codes, order[0]), today, software_codes(public["id"]),
-                                         version_codes(public["id"]))
+                                         version_codes(public["id"]), nsuids)
             japan_reads.append(read)
             japan_states[public["id"]] = nintendo_japan.merge(
                 master["games"][public["id"]].get(nintendo_japan.FIELD), raw, read, checked_at, tracked=tuple(codes))
@@ -440,7 +478,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         statuses = {read.get("status") for read in reads.values()}
         read = {"status": "ok" if listed else "rate_limited" if "rate_limited" in statuses else "unavailable",
                 "taiwan": {url for url in nintendo_official.TAIWAN_SOURCES if url in listed}}
-        games, days_by_game, game_codes, bound = {}, {}, {}, {}
+        games, days_by_game, game_codes, bound, shown_days, hong_kong = {}, {}, {}, {}, {}, {}
         for public, versions, turn in tracked:
             raw = raw_by_key.get(public["id"])
             codes = [code for code in official_store.NINTENDO_PLATFORMS if code in versions]
@@ -466,28 +504,90 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             current = states.get(public["id"], master["games"][public["id"]].get(official_store.FIELD))
             bound[public["id"]] = {code: product for code, product in official_store.nintendo_products(current)
                                    if code in codes}
-        rows = taiwan_rows
+            # Each version's day on the game page: the search ends a month after it (nintendo_apps.searching).
+            shown_days[public["id"]] = page_days(public, codes)
+            # The Hong Kong eShop products the versions' program IDs found (nintendo_apps).
+            hong_kong[public["id"]] = nintendo_apps.found(app_state(public["id"]), applications(public["id"], codes), "HK")
+        # A product a program ID found that no page lists today: a row of its own, by the
+        # name its Hong Kong page gives (read once a day until it gives one) or the one
+        # stored with it. Not one the Hong Kong eShop no longer sells (the price service's
+        # sales_termination, asked before it is first bound; not known: the next run): the
+        # version is matched by code or name instead, as nintendo_japan.by_nsuid skips one
+        # (2026-12-10: the Switch 2 Modern Warfare 4 page's program ID leads to the free
+        # 「決勝時刻® (Call of Duty)」 app, no longer sold; Modern Warfare 4 sells as bundles).
+        listed_ids = {(row["platform"], row["nsuid"]) for row in taiwan_rows if row["nsuid"]}
+        new = {nsuid for key, found in hong_kong.items() for code, nsuid in found.items()
+               if (code, nsuid) not in listed_ids and (bound[key].get(code) or {}).get("nsuid") != nsuid}
+        sale_check = (nintendo_price_client.sales(sorted(new)) if new and nintendo_price_client is not None
+                      else {"status": "ok", "sales": dict.fromkeys(new)})
+        sale_ended = {nsuid for nsuid, sale in sale_check["sales"].items() if sale == "sales_termination"}
+        hong_kong = {key: {code: nsuid for code, nsuid in found.items() if nsuid not in sale_ended}
+                     for key, found in hong_kong.items()}
+        sale_report = {"status": sale_check["status"], "asked": len(new), "ended": len(sale_ended)}
+        extra = {}
+        for key, found in hong_kong.items():
+            for code, nsuid in found.items():
+                if (code, nsuid) in listed_ids or (code, nsuid) in extra:
+                    continue
+                if nsuid in new and nsuid not in sale_check["sales"]:
+                    continue
+                stored = bound[key].get(code) if (bound[key].get(code) or {}).get("nsuid") == nsuid else None
+                titles = list(stored["titles"]) if stored else []
+                page = nintendo_apps.page(app_state(key), nsuid) or {}
+                if (not titles and not page.get("title") and nintendo_app_client is not None
+                        and nintendo_apps.title_due(app_state(key), nsuid, today)):
+                    page_read = nintendo_app_client.page(nsuid, code, title=True)
+                    if page_read["status"] != "budget_exhausted":
+                        page_reads.append(page_read)
+                        app_states[key] = nintendo_apps.merge_page(app_state(key), games[key][0], nsuid, page_read,
+                                                                   checked_at)
+                        page = nintendo_apps.page(app_state(key), nsuid) or {}
+                if page.get("title") and page["title"] not in titles:
+                    titles.insert(0, page["title"])
+                if titles:
+                    extra[(code, nsuid)] = {**nintendo_apps.app_row(code, nsuid, titles[0]), "titles": titles[:10]}
+        rows = taiwan_rows + list(extra.values())
         # The listed games keep the products they match without the others (secondary).
         secondary = {public["id"] for public, _, turn in tracked if turn}
-        matched = nintendo_official.follow(rows, nintendo_official.match(rows, games, game_codes, secondary),
+        matched = nintendo_official.follow(rows, nintendo_official.match(rows, games, game_codes, secondary, hong_kong),
                                            bound) if listed else {}
         merged_states = {}
         for key, (raw, row, days) in games.items():
             current = states.get(key, row.get(official_store.FIELD))
-            japan = japan_states.get(key, row.get(nintendo_japan.FIELD))
             for code in days:
-                if japan_only_done(current, japan, code, checked_at, today):
-                    continue  # Japan's day alone for over a month: no longer looked for (JAPAN_ONLY_DAYS).
-                current = official_store.merge_nintendo(current, raw, code, read, matched.get(key, {}).get(code),
-                                                        checked_at) or current
+                product = matched.get(key, {}).get(code)
+                if (code not in bound[key] and (product or {}).get("matched_by") != "app"
+                        and not nintendo_apps.searching(shown_days[key][code], today)):
+                    # Over a month after its day without a Taiwan or Hong Kong product: no
+                    # longer looked for (the owner, 2026-12-07 13:57; a program ID still counts).
+                    continue
+                current = official_store.merge_nintendo(current, raw, code, read, product, checked_at) or current
             merged_states[key] = current
+        if nintendo_app_client is not None:
+            # The bound products' Hong Kong eShop pages, for the games the site shows,
+            # every PAGE_DAYS: one Hong Kong does not sell links to Nintendo Taiwan's site
+            # search instead (catalog). Never checked first, then the oldest check.
+            shown = {row["id"] for row in catalog["games"] + catalog.get("undated_games", [])}
+            due = []
+            for key, state in merged_states.items():
+                for code, product in official_store.nintendo_products(state) if key in shown else ():
+                    if nintendo_apps.page_due(app_state(key), product["nsuid"], today):
+                        last = (nintendo_apps.page(app_state(key), product["nsuid"]) or {}).get("attempted_at") or ""
+                        due.append(((bool(last), last, key, code), key, code, product["nsuid"]))
+            for _, key, code, nsuid in sorted(due, key=lambda item: item[0]):
+                page_read = nintendo_app_client.page(nsuid, code)
+                if page_read["status"] == "budget_exhausted":
+                    break  # Not checked this run: still due.
+                page_reads.append(page_read)
+                app_states[key] = nintendo_apps.merge_page(app_state(key), games[key][0], nsuid, page_read, checked_at)
         # The Hong Kong eShop's prices for the matched products of the games whose
         # prices are read now (price_until), a few requests in all.
         price_read = None
         if nintendo_price_client is not None:
             nsuids = {product["nsuid"] for key, state in merged_states.items()
                       if price_until[key] is not None and today <= price_until[key]
-                      for _, product in official_store.nintendo_products(state)}
+                      for _, product in official_store.nintendo_products(state)
+                      if nintendo_apps.sold(app_state(key), product["nsuid"]) is not False}
             price_read = nintendo_price_client.fetch(sorted(nsuids)) if nsuids else {"status": "ok", "prices": {}}
             price_read["request_count"] = nintendo_price_client.request_count
             for key, state in merged_states.items():
@@ -507,6 +607,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 for code, product in official_store.nintendo_products(state):
                     if official_store.full_taiwan_list(official_store.current_taiwan_languages(state, code, checked_at)):
                         continue
+                    if nintendo_apps.sold(app_state(key), product["nsuid"]) is False:
+                        continue  # Hong Kong does not sell it: its page is gone.
                     day = next((date.fromisoformat(r["date"]) for r in shown[key] if r["platform"] == code), None)
                     if official_store.languages_due(state[code], day, today):
                         last = (state[code].get("languages") or {}).get("checked_at") or ""
@@ -571,8 +673,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 code_states[key] = merged
         code_report = (code_report + sum(len(item[4]) for item in due), code_reads,
                        nintendo_code_client.request_count, guess_reads)
-    if states or japan_states or code_states:
-        master, catalog, status = build(states, japan_states, code_states)
+    if states or japan_states or code_states or app_states:
+        master, catalog, status = build(states, japan_states, code_states, app_states)
     japan_price = None
     if nintendo_japan_price_client is not None:
         # The Japan eShop's prices, in yen, for the NS/NS2 versions whose shop it is
@@ -599,7 +701,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             if merged != state:
                 japan_states[key], changed = merged, True
         if changed:
-            master, catalog, status = build(states, japan_states, code_states)
+            master, catalog, status = build(states, japan_states, code_states, app_states)
         status["nintendo_japan_prices"] = {
             "status": japan_price["status"], "request_count": nintendo_japan_price_client.request_count,
             "requested": len(nsuids), "priced": sum(1 for value in japan_price["prices"].values() if value)}
@@ -623,6 +725,17 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                                                                       language_read=language_read)
     if japan_report is not None:
         status["nintendo_japan"] = nintendo_japan.summary(*japan_report[:2], catalog["games"], japan_report[2])
+    if app_due is not None:
+        # How the published NS/NS2 versions' Taiwan and Hong Kong products were matched,
+        # and how many are found, still looked for, or no longer.
+        versions = []
+        for public in catalog["games"] + catalog.get("undated_games", []):
+            codes = [p["code"] for p in public["platforms"] if p["code"] in nintendo_japan.PLATFORMS]
+            products = dict(official_store.nintendo_products(master["games"][public["id"]].get(official_store.FIELD)))
+            days = page_days(public, codes)
+            versions += [(code, products.get(code), nintendo_apps.searching(days[code], today)) for code in codes]
+        status["nintendo_apps"] = nintendo_apps.summary(app_due, app_reads, page_reads,
+                                                        nintendo_app_client.request_count, versions, sale_report)
     if code_report is not None:
         status["nintendo_codes"] = nintendo_codes.summary(
             code_report[0], code_report[1], [master["games"][row["id"]].get(nintendo_codes.FIELD) for row in catalog["games"]],
@@ -692,6 +805,7 @@ def main(argv=None):
         product_pages = OfficialDescriptionClient(max_requests=PRODUCT_PAGE_REQUESTS, cache=pages)
         japan_client = NintendoJapanClient()
         code_client = NintendoCodeClient()
+        app_client = NintendoAppClient()
         try:
             master, catalog, status = collect(client, start=start, previous=previous,
                                              name_registry=name_registry, name_client=SteamNameClient(),
@@ -707,12 +821,14 @@ def main(argv=None):
                                              nintendo_code_client=code_client,
                                              nintendo_japan_price_client=NintendoPriceClient(country="JP"),
                                              exchange_rate_client=ExchangeRateClient(),
+                                             nintendo_app_client=app_client,
                                              requested_ids=tuple(popularity.REQUESTED_GAMES))
         finally:
             official_descriptions.close()
             product_pages.close()
             japan_client.close()
             code_client.close()
+            app_client.close()
         # All public/ledger gates passed; any retained lookup gap remains explicit.
         write_json_atomic(out / "nintendo_master.json", master)
         write_json_atomic(out / "nintendo_upcoming.json", catalog)

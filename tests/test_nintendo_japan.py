@@ -153,6 +153,43 @@ class Client:
         answer = self.codes.get(software, [])
         return answer if isinstance(answer, dict) else {"status": "ok", "products": products(*answer)}
 
+    def search_nsuid(self, nsuid):
+        self.names.append("nsuid:" + nsuid)
+        self.request_count += 1
+        answer = self.replies.get("nsuid:" + nsuid, [])
+        return answer if isinstance(answer, dict) else {"status": "ok", "products": products(*answer)}
+
+
+def test_the_title_id_a_program_id_found_picks_the_product_with_no_name_to_agree():
+    # 2026-12-10, ticket 任天堂港日eShop程式ID對應: Hello, Luigi! (NS) leads to 70010000133319 on
+    # the Japan eShop, a product its names did not find.
+    luigi = game(name="Hello, Luigi!", game_localizations=[], alternative_names=[])
+    own = item(title="ハロー、ルイージ！", day="2026.12.10", dsdate="2026-12-10 00:00:00", nsuid="70010000133319",
+               icode="AL7GA")
+    days = {"NS": date(2026, 12, 10), "NS2": None}
+    found = Client({"nsuid:70010000133319": [own, item(title="ハロー、ルイージ！ 体験版", nsuid="70010000133320")],
+                    "Hello, Luigi!": []})
+    read = J.lookup(found, luigi, {}, days, TODAY, nsuids={"NS": "70010000133319"})
+    assert read == {"status": "ok", "by_code": [], "by_app": ["NS"], "found": {"NS": {
+        "title": "ハロー、ルイージ！", "date": "2026-12-10", "nsuid": "70010000133319", "code": "AL7GA", "lang": [],
+        "players": None}}}
+    # Names are searched for the other version only.
+    assert found.names == ["nsuid:70010000133319", "Hello, Luigi!"]
+    only = Client({"nsuid:70010000133319": [own]})
+    assert J.lookup(only, luigi, {}, {"NS": date(2026, 12, 10)}, TODAY, nsuids={"NS": "70010000133319"})["by_app"] == ["NS"]
+    assert only.names == ["nsuid:70010000133319"]
+    # A title ID whose product ended its sale, or is not that hardware's full game, gives nothing,
+    # and no name stands in for it.
+    for items in ([{**own, "ssitu": "sales_termination"}], [{**own, "hard": "05_BEE", "sform": "BEE_DL"}], []):
+        none = Client({"nsuid:70010000133319": items, "Hello, Luigi!": [own]})
+        assert J.lookup(none, luigi, {}, {"NS": date(2026, 12, 10)}, TODAY, nsuids={"NS": "70010000133319"}) == {
+            "status": "ok", "found": {}, "by_code": [], "by_app": []}
+        assert none.names == ["nsuid:70010000133319"]
+    # A search that does not answer stops the lookup.
+    down = Client({"nsuid:70010000133319": {"status": "rate_limited", "products": None}})
+    assert J.lookup(down, luigi, {}, days, TODAY, nsuids={"NS": "70010000133319"})["status"] == "rate_limited"
+    assert down.names == ["nsuid:70010000133319"]
+
 
 def test_a_lookup_stops_once_every_version_has_its_day():
     raw, days = game(), {"NS": date(2026, 12, 27), "NS2": date(2026, 12, 27)}
@@ -166,7 +203,7 @@ def test_a_lookup_stops_once_every_version_has_its_day():
     assert english.names == ["ほの暮しの庭", "Village in the Shade"]
     # A search that stops early says why, with what it found.
     stopped = Client({"ほの暮しの庭": [item()], "Village in the Shade": {"status": "budget_exhausted", "products": None}})
-    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "by_code": [], "found": {
+    assert J.lookup(stopped, raw, {}, days, TODAY) == {"status": "budget_exhausted", "by_code": [], "by_app": [], "found": {
         "NS": {"title": "ほの暮しの庭", "date": "2026-07-30", "nsuid": NSUID, "lang": [], "players": None}}}
 
 
@@ -198,7 +235,7 @@ def test_a_version_its_names_miss_is_found_by_its_own_software_code():
     # Nintendo Taiwan's product is ACRDA, Japan's too; a code is searched as its software (ACRD*).
     client = Client({}, codes={"ACRD": [REVIVAL]})
     read = J.lookup(client, P4, {}, {"NS2": date(2027, 5, 20)}, TODAY, version_codes={"NS2": {"ACRDA"}})
-    assert read == {"status": "ok", "by_code": ["NS2"], "found": {"NS2": {
+    assert read == {"status": "ok", "by_code": ["NS2"], "by_app": [], "found": {"NS2": {
         "title": "ペルソナ４ リバイバル", "date": "2027-05-20", "nsuid": NSUID_2, "code": "ACRDA", "lang": [], "players": None}}}
     assert client.names == ["Persona 4 Revival", "code:ACRD"]
     # The same software in another region's code (Taiwan's ACPEB, Japan's ACPEA).
@@ -206,7 +243,7 @@ def test_a_version_its_names_miss_is_found_by_its_own_software_code():
                     version_codes={"NS2": {"ACRDB"}})["found"]["NS2"]["code"] == "ACRDA"
     # Without codes of its own, a version is not searched by code.
     plain = Client({}, codes={"ACRD": [REVIVAL]})
-    assert J.lookup(plain, P4, {}, {"NS2": None}, TODAY, {"ACRDA"}) == {"status": "ok", "found": {}, "by_code": []}
+    assert J.lookup(plain, P4, {}, {"NS2": None}, TODAY, {"ACRDA"}) == {"status": "ok", "found": {}, "by_code": [], "by_app": []}
     assert plain.names == ["Persona 4 Revival"]
 
 
@@ -257,11 +294,11 @@ def test_code_searches_stop_with_the_names_and_report_why():
     # A name search that did not answer: no code search.
     down = Client({"Persona 4 Revival": {"status": "unavailable", "products": None}}, codes={"ACRD": [REVIVAL]})
     assert J.lookup(down, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}}) == {
-        "status": "unavailable", "found": {}, "by_code": []}
+        "status": "unavailable", "found": {}, "by_code": [], "by_app": []}
     assert down.names == ["Persona 4 Revival"]
     stopped = Client({}, codes={"ACRD": {"status": "budget_exhausted", "products": None}})
     assert J.lookup(stopped, P4, {}, {"NS2": None}, TODAY, version_codes={"NS2": {"ACRDA"}}) == {
-        "status": "budget_exhausted", "found": {}, "by_code": []}
+        "status": "budget_exhausted", "found": {}, "by_code": [], "by_app": []}
     # At most MAX_CODE_SEARCHES softwares a lookup.
     many = Client({})
     J.lookup(many, P4, {}, {"NS": None, "NS2": None}, TODAY,
@@ -298,9 +335,23 @@ def test_games_are_looked_up_every_three_days_daily_near_their_day_and_once_afte
     assert J.is_due(state(checked=yesterday, attempted=yesterday), date(2026, 12, 5), TODAY)
     july = "2026-07-01T00:30:00Z"
     assert J.is_due(state(checked=july, attempted=july), date(2026, 7, 30), TODAY)
-    assert not J.is_due(state(checked=yesterday, attempted=yesterday), date(2026, 7, 30), TODAY)
-    coded = {"product": {**entry(day="2026-07-30")["product"], "code": "BVG3A"}, "confirmed_at": yesterday}
-    assert not J.is_due(state(checked=yesterday, attempted=yesterday, NS=coded), date(2026, 7, 30), TODAY)
+
+
+def test_a_lookup_from_before_a_program_id_found_the_product_is_repeated_once():
+    # Checked after its day (final), then the program ID found Japan's title ID.
+    today, checked, found_at = date(2026, 12, 12), "2026-12-12T00:30:00Z", "2026-12-12T00:40:00Z"
+    other = {"product": {**entry(day="2026-11-20", nsuid="70010000000009")["product"], "code": "AAAAA"},
+             "confirmed_at": checked}
+    done = state(checked=checked, attempted=checked, NS=other)
+    assert not J.is_due(done, date(2026, 11, 20), today)
+    assert J.is_due(done, date(2026, 11, 20), today, apps={"NS": (NSUID, found_at)})
+    # Not after a lookup since, nor when the product is already that one.
+    since = "2026-12-12T00:45:00Z"
+    assert not J.is_due(state(checked=since, attempted=since, NS=other), date(2026, 11, 20), today,
+                        apps={"NS": (NSUID, found_at)})
+    same = {"product": {**other["product"], "nsuid": NSUID}, "confirmed_at": checked}
+    assert not J.is_due(state(checked=checked, attempted=checked, NS=same), date(2026, 11, 20), today,
+                        apps={"NS": (NSUID, found_at)})
 
 
 def test_a_final_lookup_from_before_codes_is_repeated_once_where_codes_add_something():

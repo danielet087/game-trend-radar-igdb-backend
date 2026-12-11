@@ -117,6 +117,29 @@ def test_a_rate_limit_stops_and_errors_leave_the_titles_unread():
     assert result["status"] == "partial" and many.request_count == E.MAX_REQUESTS
 
 
+def test_the_sale_status_says_whether_the_eshop_still_sells_a_product():
+    # 2026-12-10: the free 「決勝時刻® (Call of Duty)」 app (70010000103440) no longer sells in
+    # Hong Kong; no price either.
+    ended, sold = 70010000103440, 70010000105918
+
+    def replies(url, kwargs):
+        return Response(payload={"country": "HK", "prices": [
+            row(ended, "sales_termination", None) if int(value) == ended else row(int(value))
+            for value in kwargs["params"]["ids"].split(",")]})
+    session = Session(replies)
+    client = E.NintendoPriceClient(session, clock=lambda: NOW)
+    assert client.sales([str(ended), str(sold), "bad"]) == {
+        "status": "ok", "sales": {str(ended): "sales_termination", str(sold): "onsale"}}
+    assert client.fetch([str(ended)]) == {"status": "ok", "prices": {str(ended): None}}
+    # One budget for both reads.
+    assert client.request_count == 2 and len(session.calls) == 2
+    assert E.parse_sales({"country": "HK", "prices": [{"title_id": ended}]}, {str(ended)}) == {str(ended): None}
+    assert E.parse_sales({"country": "JP", "prices": [row(ended)]}, {str(ended)}) is None
+    assert E.parse_sales({"country": "HK", "prices": [row(sold)]}, {str(ended)}) is None
+    assert E.NintendoPriceClient(Session(lambda url, kwargs: Response(500))).sales([str(ended)]) == {
+        "status": "unavailable", "sales": {}}
+
+
 def test_the_japan_eshop_gives_its_prices_in_yen():
     # 2026-12-06, the owner: 「用日圓」 (Coral Island's Switch 2 version: 2,970円, not on sale yet).
     yen = {"title_id": 70010000128617, "sales_status": "unreleased",

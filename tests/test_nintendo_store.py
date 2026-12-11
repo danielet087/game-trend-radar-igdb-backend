@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nintendo_backend import nintendo_codes as C, nintendo_japan as J, nintendo_taiwan_search as Q, official_store as S
+from nintendo_backend import nintendo_apps as A, nintendo_codes as C, nintendo_japan as J, nintendo_taiwan_search as Q, official_store as S
 from nintendo_backend.catalog import normalize_game
 from nintendo_backend.collect import collect
 from nintendo_backend.nintendo_schedule import HK_URL, TW_URL, parse_schedule
@@ -163,8 +163,17 @@ class Schedules:
 
 
 class Prices:
-    def __init__(self, prices=None, status="ok"):
+    def __init__(self, prices=None, status="ok", sales=None, sales_status="ok"):
         self.prices, self.status, self.request_count, self.calls = prices, status, 0, []
+        self.sale_statuses, self.sales_status, self.sale_calls = sales or {}, sales_status, []
+
+    def sales(self, nsuids):
+        """Whether the Hong Kong eShop still sells them: on sale unless told otherwise."""
+        self.sale_calls.append(list(nsuids))
+        self.request_count += 1
+        if self.sales_status != "ok":
+            return {"status": self.sales_status, "sales": {}}
+        return {"status": "ok", "sales": {nsuid: self.sale_statuses.get(nsuid, "onsale") for nsuid in nsuids}}
 
     def fetch(self, nsuids):
         self.calls.append(list(nsuids))
@@ -196,7 +205,7 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None, search=None, codes=None, japan_prices=None, rates=None):
+              games=None, search=None, codes=None, japan_prices=None, rates=None, apps=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -206,7 +215,8 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    official_description_client=descriptions,
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
                    nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes,
-                   nintendo_japan_price_client=japan_prices, exchange_rate_client=rates), pages
+                   nintendo_japan_price_client=japan_prices, exchange_rate_client=rates,
+                   nintendo_app_client=apps), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -322,6 +332,12 @@ class Japan:
         items = self.codes.get(software, [])
         return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
 
+    def search_nsuid(self, nsuid):
+        self.names.append("nsuid:" + nsuid)
+        self.request_count += 1
+        items = self.replies.get("nsuid:" + nsuid, [])
+        return {"status": "ok", "products": J.parse_results({"status": 0, "result": {"total": len(items), "items": items}})}
+
 
 def japan_item(title, day, nsuid="70010000999999", code="ABC2A", lang=None, **counts):
     year, month, date_ = (int(part) for part in day.split("-"))
@@ -357,7 +373,7 @@ def test_without_a_taiwan_day_japans_day_shows_and_the_publisher_rebuilds_it():
     assert J.FIELD not in games[1001]
     assert japan.names == ["Metaphor: ReFantazio", "The Legend of Zelda: Ocarina of Time"]
     assert status["nintendo_japan"] == {"source": J.SEARCH_URL, "due_count": 2, "checked_count": 2, "request_count": 2,
-                                        "outcomes": {"found": 1, "not_found": 1}, "found_by_code": 0,
+                                        "outcomes": {"found": 1, "not_found": 1}, "found_by_code": 0, "found_by_app": 0,
                                         "japan_day_count": {"NS": 0, "NS2": 1}}
     validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
     for forge in (lambda m, p: p["releases"][0].update(date="2026-11-18"),
@@ -550,7 +566,7 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert (release["date"], release["region"], release["official_source_url"]) == ("2026-11-30", "taiwan", PIXEL_PAGE)
     assert row["platform_language_support"]["NS"]["status"] == "confirmed"
     assert master["games"]["igdb:1003"][C.FIELD] == {"igdb_id": 1003, "links": {PIXEL_US: {
-        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}}}}
+        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}, "applications": {}}}}
     assert C.FIELD not in row and codes.urls == [PIXEL_US]
     assert status["nintendo_codes"] == {"source": C.SOURCE, "due_count": 1, "request_count": 1,
                                         "outcomes": {"ok": 1}, "guess_outcomes": {}, "games_with_codes": 1,
@@ -724,3 +740,158 @@ def test_the_days_exchange_rates_are_published_and_kept_when_a_run_cannot_read_t
                                             rates=Rates({"JPY": {**jpy, "date": "2026-11-20"}}))
     assert public["exchange_rates"]["HKD"]["checked_at"] == CHECKED
     assert public["exchange_rates"]["JPY"]["date"] == "2026-11-20" and status["exchange_rates"]["status"] == "partial"
+
+
+class Apps:
+    """Nintendo's program ID redirects ({(program ID, region): title ID}) and Hong Kong
+    eShop pages ({title ID: (sold, name)}; a page not listed is sold, without a name)."""
+    def __init__(self, answers=None, pages=None):
+        self.answers, self.pages, self.calls, self.request_count = answers or {}, pages or {}, [], 0
+
+    def locate(self, application, region):
+        self.calls.append(("locate", application, region))
+        self.request_count += 1
+        return {"status": "ok", "nsuid": self.answers.get((application, region))}
+
+    def page(self, nsuid, platform, title=False):
+        self.calls.append(("page", nsuid, platform, title))
+        self.request_count += 1
+        sold, name = self.pages.get(nsuid, (True, None))
+        return {"status": "ok", "sold": sold, "title": name if sold and title else None}
+
+
+HERO_APP = "0100aaaabbbb0000"
+HERO_HK, HERO_JP = "70010000555555", "70010000107170"
+
+
+def hero_codes():
+    # Its US eShop page: a code Nintendo Taiwan does not have, and its program ID.
+    return Codes({PIXEL_US: {"status": "ok", "codes": ["HACPZZ9ZA"], "applications": {"HACPZZ9ZA": HERO_APP}}})
+
+
+def test_a_versions_program_id_finds_its_hong_kong_and_japan_eshop_products():
+    # 2026-12-10, ticket 任天堂港日eShop程式ID對應: 鏈獸角鬥 (NS) leads to a Hong Kong product
+    # no Nintendo Taiwan page lists, Hello, Luigi! to a Japan product its names miss.
+    hero = pixel(name="Pixel Hero Scramble Plus", game_localizations=[], websites=[{"url": PIXEL_US}])
+    games = [metaphor(), ocarina(), hero]
+    apps = Apps({(HERO_APP, "HK"): HERO_HK, (HERO_APP, "JP"): HERO_JP}, {HERO_HK: (True, "像素英雄大亂鬥")})
+    japan = Japan({"nsuid:" + HERO_JP: [{**japan_item("ピクセルヒーロー", "2026-11-30", nsuid=HERO_JP, code="BQ4FA"),
+                                          "hard": "1_HAC", "sform": "HAC_DL"}]})
+    (master, public, status), _ = collected(games=games, codes=hero_codes(), apps=apps, japan=japan)
+    row = master["games"]["igdb:1003"]
+    product = row[S.FIELD]["NS"]["product"]
+    assert (product["nsuid"], product["matched_by"], product["titles"]) == (HERO_HK, "app", ["像素英雄大亂鬥"])
+    assert row[J.FIELD]["NS"]["product"]["nsuid"] == HERO_JP and "nsuid:" + HERO_JP in japan.names
+    assert "Pixel Hero Scramble Plus" not in japan.names  # Found by its title ID: no name searched.
+    page = next(entry for entry in public["games"] if entry["igdb_id"] == 1003)
+    assert page["platform_urls"] == {"NS": f"https://ec.nintendo.com/HK/zh/titles/{HERO_HK}"}
+    assert A.FIELD not in page and row[A.FIELD]["apps"][HERO_APP]["HK"]["nsuid"] == HERO_HK
+    # Asked once in each region; the product's page read once, for its name.
+    assert apps.calls[:3] == [("locate", HERO_APP, "HK"), ("locate", HERO_APP, "JP"), ("page", HERO_HK, "NS", True)]
+    assert sum(call[0] == "page" and call[1] == HERO_HK for call in apps.calls) == 1
+    receipt = status["nintendo_apps"]
+    assert receipt["outcomes"] == {"HK": {"found": 1}, "JP": {"found": 1}} and receipt["due_count"] == 2
+    assert receipt["matched_by"]["NS"]["app"] == 1 and status["nintendo_japan"]["found_by_app"] == 1
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    bundle = deepcopy((master, public, status))
+    bundle[0]["games"]["igdb:1003"][A.FIELD]["pages"][HERO_HK].update(sold=False)
+    with pytest.raises(PublishError):
+        validate_bundle(dict(zip(FILES, bundle)), now=NOW)
+    # The next day: found, so not asked again; the product is followed.
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    again = Apps()
+    (master, public, _), _ = collected(previous=master, checked_at=later, start=day, games=games, codes=hero_codes(),
+                                       apps=again, japan=Japan())
+    assert not any(call[0] == "locate" for call in again.calls)
+    assert master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]["nsuid"] == HERO_HK
+
+
+def test_a_product_the_hong_kong_eshop_no_longer_sells_is_not_used():
+    # 2026-12-10: Call of Duty: Modern Warfare 4's Switch 2 page leads to the free
+    # 「決勝時刻® (Call of Duty)」 app (70010000103440), which no page lists and Hong Kong no
+    # longer sells (the price service: sales_termination). The version keeps its US eShop page.
+    hero = pixel(name="Pixel Hero Scramble Plus", game_localizations=[], websites=[{"url": PIXEL_US}])
+    games = [metaphor(), ocarina(), hero]
+    apps = Apps({(HERO_APP, "HK"): HERO_HK}, {HERO_HK: (True, "像素英雄大亂鬥")})
+    prices = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}, sales={HERO_HK: "sales_termination"})
+    (master, public, status), _ = collected(games=games, codes=hero_codes(), apps=apps, prices=prices)
+    assert not S.nintendo_products(master["games"]["igdb:1003"].get(S.FIELD))
+    assert next(row for row in public["games"] if row["igdb_id"] == 1003)["platform_urls"] == {"NS": PIXEL_US}
+    assert prices.sale_calls == [[HERO_HK]] and HERO_HK not in prices.calls[0]
+    assert status["nintendo_apps"]["sale_check"] == {"status": "ok", "asked": 1, "ended": 1}
+    assert status["nintendo_apps"]["matched_by"]["NS"]["app"] == 0
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # Not known whether Hong Kong sells it (the price service did not answer): not used this
+    # run, asked again the next.
+    unread = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)}, sales_status="unavailable")
+    (master, _, status), _ = collected(games=games, codes=hero_codes(), apps=Apps({(HERO_APP, "HK"): HERO_HK}),
+                                       prices=unread)
+    assert not S.nintendo_products(master["games"]["igdb:1003"].get(S.FIELD))
+    assert status["nintendo_apps"]["sale_check"] == {"status": "unavailable", "asked": 1, "ended": 0}
+    later, day = "2026-11-21T00:30:00Z", date(2026, 11, 21)
+    sold = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)})
+    (master, _, status), _ = collected(previous=master, checked_at=later, start=day, games=games, codes=hero_codes(),
+                                       apps=Apps(pages={HERO_HK: (True, "像素英雄大亂鬥")}), prices=sold)
+    assert master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]["nsuid"] == HERO_HK
+    assert sold.sale_calls == [[HERO_HK]]
+    # Bound: not asked again.
+    again = Prices({METAPHOR: price(), OCARINA: price(44900, 44900)})
+    (master, _, _), _ = collected(previous=master, checked_at="2026-11-22T00:30:00Z", start=date(2026, 11, 22),
+                                  games=games, codes=hero_codes(), apps=Apps(), prices=again)
+    assert master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]["nsuid"] == HERO_HK and again.sale_calls == []
+
+
+def test_the_program_id_corrects_a_match_by_name_and_finds_a_taiwan_listed_product():
+    # Nintendo Taiwan's site search lists PixelHeroScramble Plus (its Chinese name matches);
+    # the program ID leads to the same product, which it now matches by.
+    games = [metaphor(), ocarina(), pixel(websites=[{"url": PIXEL_US}])]
+    apps = Apps({(HERO_APP, "HK"): PIXEL})
+    (master, public, status), _ = collected(games=games, search=Search(), codes=hero_codes(), apps=apps)
+    product = master["games"]["igdb:1003"][S.FIELD]["NS"]["product"]
+    assert (product["nsuid"], product["matched_by"]) == (PIXEL, "app")
+    assert next(row for row in public["games"] if row["igdb_id"] == 1003)["releases"][0]["official_source_url"] == PIXEL_PAGE
+    # Listed today: no page read for its name.
+    assert ("page", PIXEL, "NS", True) not in apps.calls
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+
+
+def test_a_product_hong_kong_does_not_sell_links_to_nintendo_taiwans_site_search_without_a_price():
+    # The Séance of Blake Manor (2026-12-07): Nintendo Taiwan lists it; its Hong Kong page answers 404.
+    apps = Apps(pages={METAPHOR: (False, None)})
+    (master, public, status), _ = collected(apps=apps)
+    meta = next(row for row in public["games"] if row["igdb_id"] == 1001)
+    title = master["games"]["igdb:1001"][S.FIELD]["NS2"]["evidence"]["title"]
+    assert meta["platform_urls"]["NS2"] == Q.page_url(title) and "NS2" not in meta["platform_prices"]
+    assert meta["releases"][0]["date"] == "2026-11-12"  # Its Taiwan day stays.
+    assert ("page", METAPHOR, "NS2", False) in apps.calls and status["nintendo_apps"]["pages"]["not_sold"] == 1
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # Checked again a week later: on sale there now, its Hong Kong link is back.
+    later, day = "2026-11-27T00:30:00Z", date(2026, 11, 27)
+    (master, public, status), _ = collected(previous=master, checked_at=later, start=day, apps=Apps())
+    assert next(row for row in public["games"] if row["igdb_id"] == 1001)["platform_urls"]["NS2"] == METAPHOR_URL
+
+
+def test_a_version_without_a_taiwan_or_hong_kong_product_is_looked_for_until_a_month_after_its_day():
+    # The owner, 2026-12-07 13:57: 「直到上市後一個月停止」. Metaphor's day on the page is IGDB's
+    # 11/11 while no Taiwan page has been read; 12/11 is the first run's day, when every version
+    # is looked for once.
+    (first, _, _), _ = collected(schedules=Schedules("unavailable", "unavailable"))
+    assert not S.nintendo_products(first["games"]["igdb:1001"].get(S.FIELD))
+    for day, bound in ((date(2026, 12, 11), True), (date(2026, 12, 12), False)):
+        checked = f"{day.isoformat()}T00:30:00Z"
+        (master, public, status), _ = collected(previous=first, checked_at=checked, start=day, apps=Apps())
+        found = S.nintendo_products(master["games"]["igdb:1001"].get(S.FIELD))
+        assert bool(found) is bound, day
+        validate_bundle(dict(zip(FILES, (master, public, status))),
+                        now=datetime(day.year, day.month, day.day, 0, 45, tzinfo=timezone.utc))
+    # Zelda's (11/05) too.
+    assert status["nintendo_apps"]["asia"]["NS2"] == {"found": 0, "searching": 0, "stopped": 2}
+    # A program ID's product still counts after the month.
+    meta = metaphor(websites=[{"url": "https://www.nintendo.com/us/store/products/metaphor-refantazio-switch-2/"}])
+    codes = Codes({"https://www.nintendo.com/us/store/products/metaphor-refantazio-switch-2/": {
+        "status": "ok", "codes": ["BEEPAAAAA"], "applications": {"BEEPAAAAA": "0400aaaabbbb0000"}}})
+    (master, _, status), _ = collected(previous=first, checked_at="2026-12-12T00:30:00Z", start=date(2026, 12, 12),
+                                       games=[meta, ocarina()], codes=codes,
+                                       apps=Apps({("0400aaaabbbb0000", "HK"): METAPHOR}))
+    assert master["games"]["igdb:1001"][S.FIELD]["NS2"]["product"]["matched_by"] == "app"
+    assert status["nintendo_apps"]["asia"]["NS2"]["found"] == 1
