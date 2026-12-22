@@ -65,19 +65,33 @@ def calendar_region_rank(record):
     return {"taiwan": -2, "asia": 0, "worldwide": 1, "japan": 2, "china": 3, "korea": 4}.get(record["region"], 5)
 
 
-def _cancelled(record):
-    return str(record.get("status") or "").lower().startswith(("cancel", "rumor"))
+# IGDB release-date statuses that are a version's launch (the owner, 2026-12-22:
+# 「3. 對」): a full release, or a record without a status; early access only
+# when a version has neither. Any other status (alpha, beta, advanced access,
+# offline, compatibility, optimization patch, cancelled, a new one) never counts.
+LAUNCH_STATUSES = ("", "full release")
+EARLY_ACCESS_STATUS = "early access"
+
+
+def launch_records(records, status):
+    """The records of one version that give its launch, by status(record)."""
+    named = [(str(status(record) or "").strip().lower(), record) for record in records]
+    return ([record for name, record in named if name in LAUNCH_STATUSES]
+            or [record for name, record in named if name == EARLY_ACCESS_STATUS])
+
+
+def _version_launch(records, code):
+    return launch_records([record for record in records if record.get("platform") == code], lambda record: record.get("status"))
 
 
 def igdb_record(records, code):
     """IGDB's record of a version's day as the calendar picks it: among its exact
-    days (not cancelled or rumored), the most relevant region's
+    launch days (launch_records), the most relevant region's
     (calendar_region_rank), when that region gives a single day; else None
     (no exact day, or equally relevant records that conflict and need review).
     Region priority, including a more relevant known date outside the window,
     prevents incorrectly replacing an earlier Asia date with a later US date."""
-    exact = [record for record in records if record.get("platform") == code and record.get("precision") == "day"
-             and record.get("date") and not _cancelled(record)]
+    exact = [record for record in _version_launch(records, code) if record.get("precision") == "day" and record.get("date")]
     if not exact:
         return None
     best_rank = min(calendar_region_rank(record) for record in exact)
@@ -89,9 +103,8 @@ def igdb_record(records, code):
 
 def released_before(records, code, first_day):
     """Whether IGDB says a version came out before first_day: every day or
-    period it gives for the version (not cancelled or rumored) ends before it."""
-    ends = [record["range_end"] for record in records
-            if record.get("platform") == code and record.get("range_end") and not _cancelled(record)]
+    launch period it gives for the version (launch_records) ends before it."""
+    ends = [record["range_end"] for record in _version_launch(records, code) if record.get("range_end")]
     return bool(ends) and max(date.fromisoformat(day) for day in ends) < first_day
 
 
@@ -129,14 +142,13 @@ def date_format(row):
 
 def pc_days(game):
     """IGDB's exact PC (Windows) days for a game, in Taiwan time: the stand-in for
-    its Steam day. A row that is unclear, cancelled or rumored is left out."""
+    its Steam day. A row that is unclear or not a launch (launch_records) is left out."""
     days = set()
-    for row in (game.get("release_dates") if isinstance(game, dict) else None) or []:
-        platform = row.get("platform") if isinstance(row, dict) else None
-        status = row.get("status") if isinstance(row, dict) else None
-        stamp = row.get("date") if isinstance(row, dict) else None
-        if (not isinstance(platform, dict) or platform.get("id") != PC_PLATFORM_ID or date_format(row) not in EXACT_FORMATS
-                or str((status.get("name") if isinstance(status, dict) else None) or "").lower().startswith(("cancel", "rumor"))
+    rows = [row for row in (game.get("release_dates") if isinstance(game, dict) else None) or []
+            if isinstance(row, dict) and isinstance(row.get("platform"), dict) and row["platform"].get("id") == PC_PLATFORM_ID]
+    for row in launch_records(rows, lambda row: row["status"].get("name") if isinstance(row.get("status"), dict) else None):
+        stamp = row.get("date")
+        if (date_format(row) not in EXACT_FORMATS
                 or type(stamp) is not int or not 0 <= stamp < 253402300800):
             continue
         days.add(datetime.fromtimestamp(stamp, timezone.utc).astimezone(TAIPEI).date())
@@ -601,6 +613,19 @@ def release_time_summary(rows):
                                                       and release.get("source") == "official_registry")
                 counts[release["platform"]]["japan_time" if japan else "kept"] += 1
     return counts
+
+
+def igdb_status_summary(rows, public_ids):
+    """The 08:30 receipt's IGDB release-date statuses of the published games'
+    NS/NS2/PS5 records, by platform: a patch, compatibility or other status that
+    is not a launch (launch_records) shows here the day IGDB first uses it."""
+    counts = {code: {} for code in ("NS", "NS2", "PS5")}
+    for key in public_ids:
+        for record in (rows.get(key) or {}).get("release_records") or []:
+            if record.get("platform") in counts:
+                name = str(record.get("status") or "none")
+                counts[record["platform"]][name] = counts[record["platform"]].get(name, 0) + 1
+    return {code: dict(sorted(found.items())) for code, found in counts.items()}
 
 
 def store_page_versions(row, start, cuts):
