@@ -197,7 +197,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
             nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
             nintendo_japan_price_client=None, exchange_rate_client=None, nintendo_app_client=None,
-            requested_ids=()):
+            nintendo_taiwan_price_client=None, requested_ids=()):
     """requested_ids: IGDB games looked up whatever their days (the run passes
     popularity.REQUESTED_GAMES, the games the owner asked for).
     nintendo_page_client: an OfficialDescriptionClient for the matched products'
@@ -207,6 +207,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     nintendo_search_client: Nintendo Taiwan's site search (nintendo_taiwan_search).
     nintendo_code_client: the US eShop pages IGDB links, for software codes (nintendo_codes).
     nintendo_japan_price_client: the Japan eShop's prices, in yen (nintendo_eshop, country JP).
+    nintendo_taiwan_price_client: the Taiwan eShop's prices, in Taiwan dollars (country TW).
     exchange_rate_client: the day's Hong Kong dollar and yen rates to Taiwan dollars (exchange_rates).
     nintendo_app_client: Nintendo's program ID redirects and Hong Kong eShop pages (nintendo_apps)."""
     client.verify_platforms()
@@ -594,6 +595,20 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 for code, _ in official_store.nintendo_products(state):
                     state = official_store.merge_price(state, code, price_read, checked_at)
                 merged_states[key] = state
+        # The Taiwan eShop's prices for the same products, also those Hong Kong does
+        # not sell (the owner, 2026-12-22: NS/NS2 prices in Taiwan dollars).
+        taiwan_price_read = None
+        if nintendo_taiwan_price_client is not None:
+            nsuids = {product["nsuid"] for key, state in merged_states.items()
+                      if price_until[key] is not None and today <= price_until[key]
+                      for _, product in official_store.nintendo_products(state)}
+            taiwan_price_read = (nintendo_taiwan_price_client.fetch(sorted(nsuids)) if nsuids
+                                 else {"status": "ok", "prices": {}})
+            taiwan_price_read["request_count"] = nintendo_taiwan_price_client.request_count
+            for key, state in merged_states.items():
+                for code, _ in official_store.nintendo_products(state):
+                    state = official_store.merge_price(state, code, taiwan_price_read, checked_at, "taiwan_price")
+                merged_states[key] = state
         # Each matched product's Hong Kong eShop page, for its languages when due
         # (not while Nintendo Taiwan lists them completely), for the games the
         # site shows: products never read first, then upcoming games, the oldest
@@ -633,6 +648,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         switch = ({"status": listing.get("status"), "entries": listing.get("entries")},
                   sum(1 for days in days_by_game.values() if "NS" in days), listed_ns)
         nintendo = (reads, days_by_game, listed_matches, price_read)
+        nintendo_taiwan_price = taiwan_price_read
     if nintendo_code_client is not None:
         # The versions with no Taiwan, Hong Kong or Japan shop after today's reads
         # (Nintendo Taiwan's and Hong Kong's lists, the Japan eShop), of a game IGDB
@@ -722,7 +738,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         status["nintendo_taiwan"] = official_store.switch_summary(*switch, catalog["games"], checked_at)
     if nintendo is not None:
         status["nintendo_official"] = official_store.nintendo_summary(*nintendo, catalog["games"], checked_at,
-                                                                      language_read=language_read)
+                                                                      language_read=language_read,
+                                                                      taiwan_price_read=nintendo_taiwan_price)
     if japan_report is not None:
         status["nintendo_japan"] = nintendo_japan.summary(*japan_report[:2], catalog["games"], japan_report[2])
     if app_due is not None:
@@ -820,6 +837,7 @@ def main(argv=None):
                                              nintendo_search_client=NintendoTaiwanSearchClient(),
                                              nintendo_code_client=code_client,
                                              nintendo_japan_price_client=NintendoPriceClient(country="JP"),
+                                             nintendo_taiwan_price_client=NintendoPriceClient(country="TW"),
                                              exchange_rate_client=ExchangeRateClient(),
                                              nintendo_app_client=app_client,
                                              requested_ids=tuple(popularity.REQUESTED_GAMES))

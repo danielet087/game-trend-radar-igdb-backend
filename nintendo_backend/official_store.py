@@ -429,13 +429,17 @@ def valid_taiwan_languages(value):
     return {key: deepcopy(value[key]) for key in TAIWAN_LANGUAGE_FIELDS}
 
 
+# A version's stored eShop prices: Hong Kong's and Taiwan's, each with its own check.
+ESHOP_PRICES = {"price": nintendo_eshop.CURRENCY, "taiwan_price": nintendo_eshop.TAIWAN_CURRENCY}
+
+
 def _validated_switch(entry, now, platform="NS"):
     if not isinstance(entry, dict) or entry.get("outcome") not in NINTENDO_OUTCOMES or not _times(entry, now):
         return None
     result = {"outcome": entry["outcome"], "checked_at": entry.get("checked_at"),
               "attempted_at": entry["attempted_at"], "evidence": None, "confirmed_at": None,
-              "product": None, "price": None, "price_checked_at": None, "languages": None,
-              "taiwan_languages": None}
+              "product": None, "price": None, "price_checked_at": None, "taiwan_price": None,
+              "taiwan_price_checked_at": None, "languages": None, "taiwan_languages": None}
     evidence, confirmed = valid_switch_evidence(entry.get("evidence")), _stamp(entry.get("confirmed_at"))
     # The Taiwan software list covers only Switch games.
     if (evidence and confirmed and confirmed <= now
@@ -444,9 +448,10 @@ def _validated_switch(entry, now, platform="NS"):
     product = valid_product(entry.get("product"))
     if product and _stamp(product["matched_at"]) <= now:
         result["product"] = product
-        price, priced = valid_price(entry.get("price"), nintendo_eshop.CURRENCY), _stamp(entry.get("price_checked_at"))
-        if price and priced and priced <= now:
-            result.update(price=price, price_checked_at=entry["price_checked_at"])
+        for field, currency in ESHOP_PRICES.items():
+            price, priced = valid_price(entry.get(field), currency), _stamp(entry.get(field + "_checked_at"))
+            if price and priced and priced <= now:
+                result.update({field: price, field + "_checked_at": entry[field + "_checked_at"]})
         # A language read belongs to the product it read.
         languages = valid_switch_languages(entry.get("languages"))
         if languages and languages["nsuid"] == product["nsuid"] and _stamp(languages["checked_at"]) <= now:
@@ -867,24 +872,26 @@ def merge_nintendo(state, game, platform, read, product, checked_at):
         result = {"outcome": "confirmed" if adopted else "unconfirmed",
                   "checked_at": checked_at if read["taiwan"] else previous.get("checked_at"),
                   "attempted_at": checked_at, "evidence": kept, "confirmed_at": confirmed, "product": bound,
-                  "price": deepcopy(previous.get("price")) if same else None,
-                  "price_checked_at": previous.get("price_checked_at") if same else None,
+                  **{name: deepcopy(previous.get(name)) if same else None
+                     for field in ESHOP_PRICES for name in (field, field + "_checked_at")},
                   "languages": deepcopy(previous.get("languages")) if same else None,
                   "taiwan_languages": listed}
     return {**(deepcopy(state) if state else {}), "igdb_id": game["id"], "name_en": game["name"].strip(), platform: result}
 
 
-def merge_price(state, platform, fetched, checked_at):
-    """A platform's Hong Kong eShop price from today's price read: replaced when
-    the reply covers the product (None: not for sale), kept when it did not."""
+def merge_price(state, platform, fetched, checked_at, field="price"):
+    """A platform's eShop price (field: ESHOP_PRICES, Hong Kong's or Taiwan's) from
+    today's price read: replaced when the reply covers the product (None: not for
+    sale), kept when it did not."""
     entry = (state or {}).get(platform)
     product = (entry or {}).get("product")
     prices = fetched.get("prices") if isinstance(fetched, dict) else None
     if not product or not isinstance(prices, dict) or product["nsuid"] not in prices:
         return state
     found = prices[product["nsuid"]]
-    price = valid_price({"currency": nintendo_eshop.CURRENCY, **found}, nintendo_eshop.CURRENCY) if found else None
-    return {**state, platform: {**entry, "price": price, "price_checked_at": checked_at}}
+    currency = ESHOP_PRICES[field]
+    price = valid_price({"currency": currency, **found}, currency) if found else None
+    return {**state, platform: {**entry, field: price, field + "_checked_at": checked_at}}
 
 
 def nintendo_products(state):
@@ -893,8 +900,11 @@ def nintendo_products(state):
             if isinstance((state or {}).get(platform), dict) and state[platform].get("product")]
 
 
-def platform_prices(state, checked_at):
-    """The site's current prices by platform: PS5 from its Taiwan product page, NS/NS2 from the Hong Kong eShop."""
+def platform_prices(state, checked_at, unsold=()):
+    """The site's current prices by platform: PS5 from its Taiwan product page;
+    NS/NS2 from the Taiwan eShop, else the Hong Kong one (the owner, 2026-12-22),
+    not for a version Hong Kong does not sell (unsold). source_url is Hong Kong's
+    page for both: Taiwan's does not open."""
     result = {}
     ps5 = (state or {}).get("PS5") or {}
     evidence = ps5.get("evidence")
@@ -904,8 +914,11 @@ def platform_prices(state, checked_at):
             result["PS5"] = row
     for platform, product in nintendo_products(state):
         entry = state[platform]
-        row = public_price(entry.get("price"), entry.get("price_checked_at"), checked_at, nintendo_eshop.SOURCE_NAME,
-                           nintendo_eshop.title_url(product["nsuid"]))
+        url = nintendo_eshop.title_url(product["nsuid"])
+        row = public_price(entry.get("taiwan_price"), entry.get("taiwan_price_checked_at"), checked_at,
+                           nintendo_eshop.TAIWAN_SOURCE_NAME, url)
+        if not row and platform not in unsold:
+            row = public_price(entry.get("price"), entry.get("price_checked_at"), checked_at, nintendo_eshop.SOURCE_NAME, url)
         if row:
             result[platform] = row
     return result
@@ -982,7 +995,8 @@ def summary(states, report, catalog_rows, due_count, checked_at):
             "games": deepcopy(report.get("games") or {})}
 
 
-def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at, language_read=None):
+def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at, language_read=None,
+                     taiwan_price_read=None):
     """Nintendo's pages, the Hong Kong eShop prices and product pages, for the refresh receipt.
 
     reads: {page URL: read}; games: {key: {platform: IGDB day}} of the
@@ -990,7 +1004,7 @@ def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at
     language_read: this run's product page reads for languages.
     """
     platforms = {code: {"game_count": 0, "matched_count": 0, "taiwan_date_count": 0, "eshop_link_count": 0,
-                        "price_count": 0, "eshop_language_count": 0, "taiwan_language_count": 0}
+                        "price_count": 0, "taiwan_price_count": 0, "eshop_language_count": 0, "taiwan_language_count": 0}
                  for code in NINTENDO_PLATFORMS}
     for days in games.values():
         for code in days:
@@ -1009,8 +1023,9 @@ def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at
                 platforms[code]["taiwan_date_count"] += 1
             if str((row.get("platform_urls") or {}).get(code) or "").startswith("https://ec.nintendo.com/HK/"):
                 platforms[code]["eshop_link_count"] += 1
-            if (row.get("platform_prices") or {}).get(code):
+            if price := (row.get("platform_prices") or {}).get(code):
                 platforms[code]["price_count"] += 1
+                platforms[code]["taiwan_price_count"] += price["currency"] == nintendo_eshop.TAIWAN_CURRENCY
             support = (row.get("platform_language_support") or {}).get(code) or {}
             if support.get("source") == nintendo_eshop.SOURCE_NAME:
                 platforms[code]["eshop_language_count"] += 1
@@ -1023,6 +1038,10 @@ def nintendo_summary(reads, games, matched, price_read, catalog_rows, checked_at
             "price": {"url": nintendo_eshop.PRICE_URL, "status": (price_read or {}).get("status"),
                       "request_count": (price_read or {}).get("request_count", 0),
                       "product_count": len((price_read or {}).get("prices") or {})},
+            "taiwan_price": {"status": (taiwan_price_read or {}).get("status"),
+                             "request_count": (taiwan_price_read or {}).get("request_count", 0),
+                             "product_count": len((taiwan_price_read or {}).get("prices") or {}),
+                             "priced_count": sum(1 for value in ((taiwan_price_read or {}).get("prices") or {}).values() if value)},
             "languages": {"due_count": (language_read or {}).get("due_count", 0),
                           "request_count": (language_read or {}).get("request_count", 0),
                           "outcomes": dict(sorted(((language_read or {}).get("outcomes") or {}).items()))},
