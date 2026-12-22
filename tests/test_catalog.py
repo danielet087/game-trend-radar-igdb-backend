@@ -387,3 +387,41 @@ def test_pc_days_are_igdbs_exact_windows_days_in_taiwan_time():
                               row("2027-04-01T00:00:00", 14), {"platform": 6, "date": 1}, "odd"]}
     assert pc_days(game) == [date(2027, 1, 29)]  # 17:00 UTC is the next day in Taiwan.
     assert pc_days({}) == pc_days(None) == []
+
+
+def _status_record(day, status=None, region="worldwide", platform="PS5", precision="day"):
+    return {"id": 1, "platform": platform, "precision": precision, "date": day, "range_end": day, "region": region,
+            "source": "IGDB", "status": status}
+
+
+def test_only_a_full_release_or_a_record_without_a_status_is_a_versions_launch():
+    """The owner, 2026-12-22: 「3. 對」 (Final Fantasy VII Revelation's PS5 version had no date)."""
+    from nintendo_backend.catalog import igdb_record, released_before
+    def day(*records):
+        found = igdb_record(list(records), "PS5")
+        return found and found["date"]
+    full = _status_record("2027-04-08", "Full Release")
+    assert day(_status_record("2027-04-07", "Advanced Access"), full) == "2027-04-08"
+    assert day(_status_record("2027-04-08")) == "2027-04-08"
+    never = ("Alpha", "Beta", "Advanced Access", "Offline", "Cancelled", "Digital Compatibility Release",
+             "Next-Gen Optimization Patch Release", "Rumored", "Something New")
+    for status in never:
+        assert day(_status_record("2026-04-22", status)) is None
+        assert day(_status_record("2026-04-22", status, region="japan"), full) == "2027-04-08"
+        assert released_before([_status_record("2020-01-01", status)], "PS5", date(2026, 10, 4)) is False
+    # Early access counts only when the version has neither, also when the full release has no day yet.
+    early = _status_record("2027-01-05", "Early Access")
+    assert day(early) == "2027-01-05" and day(early, full) == "2027-04-08"
+    assert day(early, _status_record(None, "Full Release", precision="quarter")) is None
+    # Another version's full release does not change this one's.
+    assert day(early, _status_record("2027-04-08", "Full Release", platform="NS2")) == "2027-01-05"
+    # Two full releases of the same rank a day apart still need review.
+    assert day(full, _status_record("2027-04-09")) is None
+
+
+def test_the_receipt_counts_igdbs_statuses_of_the_published_games():
+    from nintendo_backend.catalog import igdb_status_summary
+    rows = {"igdb:1": {"release_records": [_status_record("2027-04-08", "Full Release"), _status_record("2027-04-08"),
+                                           _status_record("2027-04-08", "Beta", platform="NS2")]},
+            "igdb:2": {"release_records": [_status_record("2027-04-08", "Offline")]}}
+    assert igdb_status_summary(rows, ["igdb:1"]) == {"NS": {}, "NS2": {"Beta": 1}, "PS5": {"Full Release": 1, "none": 1}}
