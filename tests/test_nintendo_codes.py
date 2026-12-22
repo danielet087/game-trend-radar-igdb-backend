@@ -94,7 +94,7 @@ def test_a_read_says_whether_the_page_answered():
                       Response(text="x" * (C.MAX_BYTES + 1)))
     client = C.NintendoCodeClient(session, sleep=pauses.append)
     assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {}, "titles": {}, "days": {},
-                                 "applications": {}}
+                                 "applications": {}, "nsuids": {}}
     assert client.read(HELA) == {"status": "missing", "codes": []}
     assert client.read(HELA) == {"status": "missing", "codes": []}
     assert client.read(HELA) == {"status": "unavailable", "codes": None}
@@ -134,9 +134,9 @@ def test_a_code_is_kept_while_igdb_links_the_page_and_others_are_read_again():
     assert C.due_links(raw, None, TODAY) == [HELA, other]
     state = C.merge(None, raw, {HELA: read("ok", ["BEEPAA2RA"]), other: read("missing")}, CHECKED)
     assert state == {"igdb_id": 1, "links": {
-        HELA: {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": ["English"]}, "applications": {},
+        HELA: {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": ["English"]}, "applications": {}, "nsuids": {},
                "checked_at": CHECKED, "attempted_at": CHECKED},
-        other: {"codes": [], "languages": {}, "applications": {}, "checked_at": CHECKED, "attempted_at": CHECKED}}}
+        other: {"codes": [], "languages": {}, "applications": {}, "nsuids": {}, "checked_at": CHECKED, "attempted_at": CHECKED}}}
     assert C.codes(state) == {"AA2RA"} and C.validated_state(raw, state, CHECKED) == state
     # Each version's own codes, by its product code's hardware (Nintendo Japan's search by code).
     assert C.version_codes(state) == {"NS2": {"AA2RA"}} and C.version_codes(None) == {}
@@ -148,7 +148,7 @@ def test_a_code_is_kept_while_igdb_links_the_page_and_others_are_read_again():
     # A read without an answer keeps what was known and is repeated the next day.
     later = "2026-12-12T00:30:00Z"
     kept = C.merge(state, raw, {other: read("unavailable")}, later)
-    assert kept["links"][other] == {"codes": [], "languages": {}, "applications": {}, "checked_at": CHECKED,
+    assert kept["links"][other] == {"codes": [], "languages": {}, "applications": {}, "nsuids": {}, "checked_at": CHECKED,
                                     "attempted_at": later}
     assert C.due_links(raw, kept, date(2026, 12, 12)) == [] and C.due_links(raw, kept, date(2026, 12, 13)) == [other]
     new = C.merge(None, raw, {HELA: read("rate_limited")}, CHECKED)
@@ -200,12 +200,12 @@ def test_the_pages_own_product_lists_its_languages():
     products = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA", "supportedLanguages": HITMAN},
                 {"urlKey": "other-switch", "productCode": "HACPAAAAA", "supportedLanguages": ["Korean"]}]
     assert C.parse_product(page(products), HELA) == {"codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN},
-                                                     "titles": {}, "days": {}, "applications": {}}
+                                                     "titles": {}, "days": {}, "applications": {}, "nsuids": {}}
     # No list, an empty one or one that does not hold up: the code alone.
     for value in (None, [], "English", ["English", 3], ["x" * 61], ["English"] * (C.MAX_LANGUAGES + 1)):
         product = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA", "supportedLanguages": value}]
         assert C.parse_product(page(product), HELA) == {"codes": ["BEEPAA2RA"], "languages": {}, "titles": {}, "days": {},
-                                                        "applications": {}}
+                                                        "applications": {}, "nsuids": {}}
     # Names once each, as the page gives them.
     product = [{"urlKey": "hela-of-mice-and-magic-switch-2", "productCode": "BEEPAA2RA",
                 "supportedLanguages": [" English ", "English", "French"]}]
@@ -213,7 +213,7 @@ def test_the_pages_own_product_lists_its_languages():
     assert C.parse_product("<html></html>", HELA) is None
     client = C.NintendoCodeClient(Session(Response(text=page(products))), sleep=lambda _: None)
     assert client.read(HELA) == {"status": "ok", "codes": ["BEEPAA2RA"], "languages": {"BEEPAA2RA": HITMAN},
-                                 "titles": {}, "days": {}, "applications": {}}
+                                 "titles": {}, "days": {}, "applications": {}, "nsuids": {}}
 
 
 def test_a_page_read_before_languages_were_kept_is_read_once_more_and_keeps_its_code():
@@ -231,7 +231,7 @@ def test_a_page_read_before_languages_were_kept_is_read_once_more_and_keeps_its_
     assert C.due_links(raw, listed, date(2027, 6, 1)) == []
     # Gone since: the code stays, and the page is tried again a week later.
     gone = C.merge(old, raw, {HELA: read("missing")}, later)
-    assert gone["links"][HELA] == {"codes": ["BEEPAA2RA"], "languages": {}, "applications": {}, "checked_at": later,
+    assert gone["links"][HELA] == {"codes": ["BEEPAA2RA"], "languages": {}, "applications": {}, "nsuids": {}, "checked_at": later,
                                    "attempted_at": later}
     assert C.codes(gone) == {"AA2RA"} and C.validated_state(raw, gone, later) == gone
     assert C.due_links(raw, gone, date(2026, 12, 14)) == [] and C.due_links(raw, gone, date(2026, 12, 15)) == [HELA]
@@ -410,7 +410,7 @@ def test_a_guessed_page_is_looked_for_until_a_month_after_its_versions_day():
     # Not looked for (another shop): not read.
     assert C.due_links(raw, None, date(2026, 12, 8), {}, {"NS": day}) == []
     nothing = C.merge(None, raw, {LLAMA: {"status": "missing", "codes": []}}, CHECKED, guessed)
-    assert nothing == {"igdb_id": 7, "links": {LLAMA: {"codes": [], "languages": {}, "applications": {},
+    assert nothing == {"igdb_id": 7, "links": {LLAMA: {"codes": [], "languages": {}, "applications": {}, "nsuids": {},
                                                        "checked_at": CHECKED, "attempted_at": CHECKED}}}
     assert C.validated_state(raw, nothing, CHECKED, guessed) == nothing and C.validated_state(raw, nothing, CHECKED) is None
     checked = date(2026, 12, 5)
@@ -482,7 +482,7 @@ def test_a_page_with_a_code_read_before_program_ids_were_kept_is_read_once_more(
     assert C.validated_state(raw, old, CHECKED) == old and C.due_links(raw, old, TODAY) == [HELA]
     later = "2026-12-10T00:30:00Z"
     read_again = C.merge(old, raw, {HELA: {**read("ok", ["BEEPAA2RA"], {"BEEPAA2RA": HITMAN}),
-                                            "applications": {"BEEPAA2RA": "0400416026c2a000"}}}, later)
+                                            "applications": {"BEEPAA2RA": "0400416026c2a000"}, "nsuids": {}}}, later)
     assert read_again["links"][HELA]["applications"] == {"BEEPAA2RA": "0400416026c2a000"}
     assert C.validated_state(raw, read_again, later) == read_again
     assert C.due_links(raw, read_again, date(2027, 6, 1)) == []
@@ -499,7 +499,7 @@ def test_a_page_with_a_code_read_before_program_ids_were_kept_is_read_once_more(
 ])
 def test_a_stored_program_id_that_does_not_hold_up_drops_the_read(forge):
     state = C.merge(None, game(HELA), {HELA: {**read("ok", ["BEEPAA2RA"]),
-                                               "applications": {"BEEPAA2RA": "0400416026c2a000"}}}, CHECKED)
+                                               "applications": {"BEEPAA2RA": "0400416026c2a000"}, "nsuids": {}}}, CHECKED)
     assert C.validated_state(game(HELA), state, CHECKED) == state
     forge(state["links"][HELA])
     assert C.validated_state(game(HELA), state, CHECKED) is None
@@ -508,14 +508,39 @@ def test_a_stored_program_id_that_does_not_hold_up_drops_the_read(forge):
 def test_each_versions_own_program_ids_by_hardware():
     other = "https://www.nintendo.com/us/store/products/other-switch/"
     state = {"igdb_id": 1, "links": {
-        HELA: {"codes": ["BEEPAA2RA"], "languages": {}, "applications": {"BEEPAA2RA": "0400416026c2a000"},
+        HELA: {"codes": ["BEEPAA2RA"], "languages": {}, "applications": {"BEEPAA2RA": "0400416026c2a000"}, "nsuids": {},
                "checked_at": CHECKED, "attempted_at": CHECKED},
-        other: {"codes": ["HACPBTXSA"], "languages": {}, "applications": {"HACPBTXSA": "0100b04026946000"},
+        other: {"codes": ["HACPBTXSA"], "languages": {}, "applications": {"HACPBTXSA": "0100b04026946000"}, "nsuids": {},
                 "checked_at": CHECKED, "attempted_at": CHECKED}}}
     assert C.version_applications(state) == {"NS2": ["0400416026c2a000"], "NS": ["0100b04026946000"]}
     # A Nintendo Switch 2 Edition's page: a Switch 2 product code with the Switch game's program ID,
     # which leads to the Switch product. No Switch 2 version's own.
     edition = {"igdb_id": 1, "links": {HELA: {"codes": ["BEEPAZ3HA"], "languages": {},
-                                              "applications": {"BEEPAZ3HA": "010074f013262000"},
+                                              "applications": {"BEEPAZ3HA": "010074f013262000"}, "nsuids": {},
                                               "checked_at": CHECKED, "attempted_at": CHECKED}}}
     assert C.version_applications(edition) == {} and C.version_applications(None) == {}
+
+
+def test_the_pages_own_product_gives_its_us_product_id_and_an_older_read_is_repeated_once():
+    products = [{"urlKey": "chained-beasts-switch", "productCode": "HACPBTXSA", "nsuid": "70010000115287"},
+                {"urlKey": "other-switch", "productCode": "HACPAAAAA", "nsuid": "70010000000001"}]
+    assert C.parse_product(page(products, slug="chained-beasts-switch"), CHAINED)["nsuids"] == {"HACPBTXSA": "70010000115287"}
+    # A DLC's or a malformed ID: left out.
+    for value in (None, 70010000115287, "70050000077649", "7001000011528"):
+        product = [{"urlKey": "chained-beasts-switch", "productCode": "HACPBTXSA", "nsuid": value}]
+        assert C.parse_product(page(product, slug="chained-beasts-switch"), CHAINED)["nsuids"] == {}
+    raw = game(CHAINED)
+    old = {"igdb_id": 1, "links": {CHAINED: {"codes": ["HACPBTXSA"], "languages": {"HACPBTXSA": ["English"]}, "applications": {},
+                                             "checked_at": CHECKED, "attempted_at": CHECKED}}}
+    assert C.validated_state(raw, old, CHECKED) == old and C.due_links(raw, old, TODAY) == [CHAINED]
+    again = C.merge(old, raw, {CHAINED: {**read("ok", ["HACPBTXSA"], {"HACPBTXSA": ["English"]}),
+                                         "nsuids": {"HACPBTXSA": "70010000115287"}}}, "2026-12-23T00:30:00Z")
+    assert C.version_nsuids(again) == {"NS": "70010000115287"} and C.version_nsuids(old) == {} and C.version_nsuids(None) == {}
+    assert C.validated_state(raw, again, "2026-12-23T00:30:00Z") == again and C.due_links(raw, again, date(2027, 6, 1)) == []
+    for forged in ({"HACPAAAAA": "70010000115287"}, {"HACPBTXSA": "1"}, []):
+        again["links"][CHAINED]["nsuids"] = forged
+        assert C.validated_state(raw, again, "2026-12-23T00:30:00Z") is None
+    # Two pages with two products for one version: neither.
+    other = "https://www.nintendo.com/us/store/products/other-switch/"
+    assert C.version_nsuids({"links": {url: {"codes": [], "nsuids": {"HACPBTXSA": nsuid}} for url, nsuid in (
+        (CHAINED, "70010000115287"), (other, "70010000115288"))}}) == {}

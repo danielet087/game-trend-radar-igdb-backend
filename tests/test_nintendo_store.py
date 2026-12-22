@@ -205,7 +205,8 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None, search=None, codes=None, japan_prices=None, rates=None, apps=None, taiwan_prices=None):
+              games=None, search=None, codes=None, japan_prices=None, rates=None, apps=None, taiwan_prices=None,
+              launch_clients=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -216,7 +217,8 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
                    nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes,
                    nintendo_japan_price_client=japan_prices, exchange_rate_client=rates,
-                   nintendo_app_client=apps, nintendo_taiwan_price_client=taiwan_prices), pages
+                   nintendo_app_client=apps, nintendo_taiwan_price_client=taiwan_prices,
+                   nintendo_launch_clients=launch_clients), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -566,7 +568,8 @@ def test_the_us_eshop_pages_code_finds_a_product_whose_title_is_not_the_games():
     assert (release["date"], release["region"], release["official_source_url"]) == ("2026-11-30", "taiwan", PIXEL_PAGE)
     assert row["platform_language_support"]["NS"]["status"] == "confirmed"
     assert master["games"]["igdb:1003"][C.FIELD] == {"igdb_id": 1003, "links": {PIXEL_US: {
-        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}, "applications": {}}}}
+        "codes": ["HACPBQ4FA"], "checked_at": CHECKED, "attempted_at": CHECKED, "languages": {}, "applications": {},
+        "nsuids": {}}}}
     assert C.FIELD not in row and codes.urls == [PIXEL_US]
     assert status["nintendo_codes"] == {"source": C.SOURCE, "due_count": 1, "request_count": 1,
                                         "outcomes": {"ok": 1}, "guess_outcomes": {}, "games_with_codes": 1,

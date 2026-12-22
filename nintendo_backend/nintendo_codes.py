@@ -50,6 +50,9 @@ Japan eShops' products of the same software (nintendo_apps). A Switch program
 ID starts 0100, a Switch 2 one 0400; a Nintendo Switch 2 Edition's page gives
 the Switch game's (version_applications leaves it out). A page with a code
 read before program IDs were kept is read once more.
+
+And its US eShop product ID (nsuid; 2026-12-22), to ask when the version went
+on sale there (nintendo_launch). Read once more for it in the same way.
 """
 from __future__ import annotations
 
@@ -113,6 +116,7 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 _PATH = re.compile(r"/(?:us/|US/)?store/products/([a-z0-9][a-z0-9-]{0,150})/?|/games/detail/([a-z0-9][a-z0-9-]{0,150})/?")
 _PRODUCT_CODE = re.compile(r"(?:HAC|BEE)P[A-Z0-9]{5}")
 _APPLICATION = re.compile(r"0[14]00[0-9a-f]{12}")
+_NSUID = re.compile(r"7001\d{10}")
 # A version's own program IDs start so (a Switch 2 Edition's page gives a Switch one).
 APPLICATION_PREFIXES = {"NS": "0100", "NS2": "0400"}
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__" type="application/json"[^>]*>(.*?)</script>', re.S)
@@ -228,8 +232,8 @@ def parse_codes(html, url):
 def parse_product(html, url):
     """{"codes": the page's own product codes, "languages": {code: the language
     names its product lists}, "titles": {code: its name}, "days": {code: its
-    release day}, "applications": {code: its program ID}}, or None when the
-    page has no product data at all."""
+    release day}, "applications": {code: its program ID}, "nsuids": {code: its US
+    eShop product ID}}, or None when the page has no product data at all."""
     found = _NEXT_DATA.search(html) if isinstance(html, str) else None
     if not found:
         return None
@@ -243,7 +247,7 @@ def parse_product(html, url):
     if not isinstance(state, dict):
         return None
     key = url.rstrip("/").rsplit("/", 1)[-1]
-    codes, languages, titles, days, applications = [], {}, {}, {}, {}
+    codes, languages, titles, days, applications, nsuids = [], {}, {}, {}, {}, {}
     for value in state.values():
         if isinstance(value, dict) and value.get("__typename") == "Product" and value.get("urlKey") == key:
             code = value.get("productCode")
@@ -261,11 +265,15 @@ def parse_product(html, url):
                 application = value.get("applicationId")
                 if code not in applications and isinstance(application, str) and _APPLICATION.fullmatch(application):
                     applications[code] = application
+                nsuid = value.get("nsuid")
+                if code not in nsuids and isinstance(nsuid, str) and _NSUID.fullmatch(nsuid):
+                    nsuids[code] = nsuid
     if len(codes) > MAX_CODES:
         return None
     return {"codes": sorted(codes), "languages": {code: languages[code] for code in sorted(languages)},
             "titles": {code: titles[code] for code in sorted(titles)}, "days": {code: days[code] for code in sorted(days)},
-            "applications": {code: applications[code] for code in sorted(applications)}}
+            "applications": {code: applications[code] for code in sorted(applications)},
+            "nsuids": {code: nsuids[code] for code in sorted(nsuids)}}
 
 
 def _release_day(value):
@@ -278,8 +286,9 @@ def _release_day(value):
 
 def _valid_entry(entry, now):
     # A read from before the languages were kept (2026-12-08) has none; one from
-    # before the program IDs were (2026-12-10), none of those.
-    if not isinstance(entry, dict) or set(entry) - {"languages", "applications"} != {"codes", "checked_at", "attempted_at"}:
+    # before the program IDs were (2026-12-10), none of those; nor US product IDs
+    # before 2026-12-22.
+    if not isinstance(entry, dict) or set(entry) - {"languages", "applications", "nsuids"} != {"codes", "checked_at", "attempted_at"}:
         return None
     codes, checked, attempted = entry["codes"], entry["checked_at"], _stamp(entry["attempted_at"])
     if (not isinstance(codes, list) or len(codes) > MAX_CODES or len(set(codes)) != len(codes)
@@ -301,6 +310,12 @@ def _valid_entry(entry, now):
                 or any(not isinstance(value, str) or not _APPLICATION.fullmatch(value) for value in applications.values())):
             return None
         result["applications"] = dict(applications)
+    if "nsuids" in entry:
+        nsuids = entry["nsuids"]
+        if (checked is None or not isinstance(nsuids, dict) or set(nsuids) - set(codes)
+                or any(not isinstance(value, str) or not _NSUID.fullmatch(value) for value in nsuids.values())):
+            return None
+        result["nsuids"] = dict(nsuids)
     return result
 
 
@@ -326,8 +341,8 @@ def validated_state(game, state, checked_at, guessed=None):
 def due_links(game, state, today, guessed=None, days=None):
     """The game's links to read today: new ones, ones that did not answer
     (the next day), ones without a code (after MISSING_RETRY_DAYS); a page with
-    a code once more when it was read before its languages or program IDs were
-    kept, and again after LANGUAGE_RETRY_DAYS while its product lists no languages.
+    a code once more when it was read before its languages, program IDs or US
+    product ID were kept, and again after LANGUAGE_RETRY_DAYS while its product lists no languages.
 
     guessed: {url: platform}, the pages guessed for the versions with no
     other shop; days: {platform: the version's day, or None}. A guessed
@@ -351,8 +366,8 @@ def due_links(game, state, today, guessed=None, days=None):
                 due.append(url)
         elif entry["codes"]:
             # A code stays while IGDB links the page; its languages are read until it lists
-            # some, and its program IDs once.
-            if "languages" not in entry or "applications" not in entry or (
+            # some, and its program IDs and US product ID once.
+            if "languages" not in entry or "applications" not in entry or "nsuids" not in entry or (
                     not any(entry["languages"].values()) and (today - checked).days >= LANGUAGE_RETRY_DAYS):
                 due.append(url)
         elif url in guessed:
@@ -375,11 +390,12 @@ def merge(state, game, reads, checked_at, guessed=()):
             # Gone or moved since its code was read: the code stays while IGDB links
             # the page (or the game's name leads to it).
             entry = {**entry, "languages": entry.get("languages") or {},
-                     "applications": entry.get("applications") or {}, "checked_at": checked_at,
-                     "attempted_at": checked_at}
+                     "applications": entry.get("applications") or {}, "nsuids": entry.get("nsuids") or {},
+                     "checked_at": checked_at, "attempted_at": checked_at}
         elif read and read["status"] in ANSWERS:
             entry = {"codes": list(read["codes"]), "languages": deepcopy(read.get("languages") or {}),
                      "applications": dict(read.get("applications") or {}),
+                     "nsuids": dict(read.get("nsuids") or {}),
                      "checked_at": checked_at, "attempted_at": checked_at}
         elif read and read["status"] in {"unavailable", "rate_limited"}:
             entry = {"codes": [], "checked_at": None, **(entry or {}), "attempted_at": checked_at}
@@ -417,6 +433,17 @@ def version_applications(state):
             if platform and application.startswith(APPLICATION_PREFIXES[platform]):
                 result.setdefault(platform, set()).add(application)
     return {platform: sorted(values) for platform, values in result.items()}
+
+
+def version_nsuids(state):
+    """{platform: the version's US eShop product ID}, by its product code's hardware;
+    none for a version its pages give two for."""
+    result = {}
+    for entry in ((state or {}).get("links") or {}).values():
+        for code, nsuid in (entry.get("nsuids") or {}).items():
+            if platform := HARDWARE.get(code[:3]):
+                result.setdefault(platform, set()).add(nsuid)
+    return {platform: next(iter(values)) for platform, values in result.items() if len(values) == 1}
 
 
 def accept_guess(read, game, platform, day, today):
@@ -563,7 +590,8 @@ class NintendoCodeClient:
         if not found or not found["codes"]:
             return {"status": "missing", "codes": []}
         return {"status": "ok", "codes": found["codes"], "languages": found["languages"],
-                "titles": found["titles"], "days": found["days"], "applications": found["applications"]}
+                "titles": found["titles"], "days": found["days"], "applications": found["applications"],
+                "nsuids": found["nsuids"]}
 
     def close(self):
         if self._owns_session:

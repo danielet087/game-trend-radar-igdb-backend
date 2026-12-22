@@ -94,7 +94,7 @@ def test_prices_are_read_fifty_titles_a_request_without_redirects():
     url, kwargs = session.calls[0]
     assert url == E.PRICE_URL and kwargs["allow_redirects"] is False and kwargs["timeout"] == E.TIMEOUT_SECONDS
     assert kwargs["params"]["country"] == "HK" and len(kwargs["params"]["ids"].split(",")) == 50
-    assert E.NintendoPriceClient(Session(ok)).fetch([]) == {"status": "ok", "prices": {}}
+    assert E.NintendoPriceClient(Session(ok)).fetch([]) == {"status": "ok", "prices": {}, "starts": {}}
 
 
 def test_a_rate_limit_stops_and_errors_leave_the_titles_unread():
@@ -108,7 +108,7 @@ def test_a_rate_limit_stops_and_errors_leave_the_titles_unread():
 
     def broken(url, kwargs):
         raise requests.ConnectionError("down")
-    assert E.NintendoPriceClient(Session(broken), clock=lambda: NOW).fetch(ids(3)) == {"status": "unavailable", "prices": {}}
+    assert E.NintendoPriceClient(Session(broken), clock=lambda: NOW).fetch(ids(3)) == {"status": "unavailable", "prices": {}, "starts": {}}
     odd = E.NintendoPriceClient(Session(lambda url, kwargs: Response(payload=ValueError("not json"))), clock=lambda: NOW)
     assert odd.fetch(ids(3))["status"] == "unavailable"
     # At most MAX_REQUESTS requests a run.
@@ -130,7 +130,7 @@ def test_the_sale_status_says_whether_the_eshop_still_sells_a_product():
     client = E.NintendoPriceClient(session, clock=lambda: NOW)
     assert client.sales([str(ended), str(sold), "bad"]) == {
         "status": "ok", "sales": {str(ended): "sales_termination", str(sold): "onsale"}}
-    assert client.fetch([str(ended)]) == {"status": "ok", "prices": {str(ended): None}}
+    assert client.fetch([str(ended)]) == {"status": "ok", "prices": {str(ended): None}, "starts": {}}
     # One budget for both reads.
     assert client.request_count == 2 and len(session.calls) == 2
     assert E.parse_sales({"country": "HK", "prices": [{"title_id": ended}]}, {str(ended)}) == {str(ended): None}
@@ -151,7 +151,7 @@ def test_the_japan_eshop_gives_its_prices_in_yen():
     assert E.parse_prices({"country": "JP", "prices": [yen]}, requested, NOW) is None
     assert E.parse_prices({"country": "JP", "prices": [{**yen, "regular_price": {"currency": "HKD", "raw_value": "2970"}}]},
                           requested, NOW, "JP") == {"70010000128617": None}
-    assert E.parse_prices({"country": "JP", "prices": [yen]}, requested, NOW, "US") is None
+    assert E.parse_prices({"country": "JP", "prices": [yen]}, requested, NOW, "KR") is None
 
     def japan(url, kwargs):
         return Response(payload={"country": "JP", "prices": [{**yen, "title_id": int(value)} for value in kwargs["params"]["ids"].split(",")]})
@@ -160,4 +160,23 @@ def test_the_japan_eshop_gives_its_prices_in_yen():
     assert result["status"] == "ok" and result["prices"]["70010000128617"]["final_cents"] == 297000
     assert session.calls[0][1]["params"]["country"] == "JP" and session.calls[0][1]["params"]["lang"] == "ja"
     with pytest.raises(ValueError):
-        E.NintendoPriceClient(Session(japan), country="US")
+        E.NintendoPriceClient(Session(japan), country="KR")
+
+
+def test_a_products_running_discount_gives_its_start_only_while_it_is_on_sale():
+    # The owner, 2026-12-22: 「2. 對」 (keep when a version really went on sale).
+    assert E.discount_start(row(discount=sale()), NOW) == "2026-11-13T15:00:00Z"
+    # Its amount and end do not matter; its start must be past and the product on sale.
+    assert E.discount_start(row(discount={"start_datetime": "2026-11-13T15:00:00Z"}), NOW) == "2026-11-13T15:00:00Z"
+    for value in (row(), row(discount=sale(start=None)), row(discount=sale(start="2026-11-20T00:30:01Z")),
+                  row(status="preorder", discount=sale()), row(status="unreleased", discount=sale())):
+        assert E.discount_start(value, NOW) is None
+
+    def reply(url, kwargs):
+        return Response(payload={"country": "US", "prices": [
+            {**row(int(value), discount=sale() if value.endswith("0") else None), "regular_price": {"currency": "USD", "raw_value": "9.99"}}
+            for value in kwargs["params"]["ids"].split(",")]})
+    session = Session(reply)
+    result = E.NintendoPriceClient(session, clock=lambda: NOW, country="US").fetch(["70010000000010", "70010000000011"])
+    assert result["status"] == "ok" and result["starts"] == {"70010000000010": "2026-11-13T15:00:00Z"}
+    assert session.calls[0][1]["params"]["lang"] == "en"

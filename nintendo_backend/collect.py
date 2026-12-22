@@ -18,7 +18,7 @@ from . import popularity
 from .languages import load_combined_registry as load_language_registry
 from .taiwan_releases import load_combined_registry as load_release_registry
 from .playstation import PlayStationStoreClient, taiwan_store_urls
-from . import exchange_rates, nintendo_apps, nintendo_codes, nintendo_japan, nintendo_official, official_store
+from . import exchange_rates, nintendo_apps, nintendo_codes, nintendo_japan, nintendo_launch, nintendo_official, official_store
 from .exchange_rates import ExchangeRateClient
 from .nintendo_apps import NintendoAppClient
 from .nintendo_codes import NintendoCodeClient
@@ -197,7 +197,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
             nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
             nintendo_japan_price_client=None, exchange_rate_client=None, nintendo_app_client=None,
-            nintendo_taiwan_price_client=None, requested_ids=()):
+            nintendo_taiwan_price_client=None, nintendo_launch_clients=None, requested_ids=()):
     """requested_ids: IGDB games looked up whatever their days (the run passes
     popularity.REQUESTED_GAMES, the games the owner asked for).
     nintendo_page_client: an OfficialDescriptionClient for the matched products'
@@ -208,6 +208,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     nintendo_code_client: the US eShop pages IGDB links, for software codes (nintendo_codes).
     nintendo_japan_price_client: the Japan eShop's prices, in yen (nintendo_eshop, country JP).
     nintendo_taiwan_price_client: the Taiwan eShop's prices, in Taiwan dollars (country TW).
+    nintendo_launch_clients: {country: the price service's client}, asked only for launch
+    times (nintendo_launch.ASKED).
     exchange_rate_client: the day's Hong Kong dollar and yen rates to Taiwan dollars (exchange_rates).
     nintendo_app_client: Nintendo's program ID redirects and Hong Kong eShop pages (nintendo_apps)."""
     client.verify_platforms()
@@ -245,6 +247,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     except CollectionError as error:
         popscore = None
         popscore_report.update(status="previous_values", reason=error.reason)
+    launch_states = {}
+
     def build(store_states=None, japan_states=None, code_states=None, app_states=None):
         return build_documents(raw_games, start=start, checked_at=checked_at, previous=previous,
                                retained_unavailable_ids=retained_ids, popscore=popscore,
@@ -252,6 +256,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                                release_registry=release_registry,
                                language_registry=language_registry, store_states=store_states,
                                japan_states=japan_states, code_states=code_states, app_states=app_states,
+                               launch_states=launch_states,
                                source={"discovery_release_count": len(releases), "request_count": client.request_count,
                                        "retry_count": client.retry_count, "platform_ids_verified": [130, 167, 508],
                                        "game_lookup": lookup_report,
@@ -299,6 +304,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         [date.fromisoformat(r["date"]) for r in public["releases"] + (public.get("earlier_releases") or [])],
         pc_days(raw_by_key.get(public["id"]))) for public, _, _ in tracked}
     states, checked, due_games, switch, nintendo, language_read = {}, {}, [], None, None, None
+    nintendo_taiwan_price = None
     if playstation_client is not None:
         # The Taiwan PlayStation Store, for the PS5 games that are due.
         due = []
@@ -691,7 +697,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                        nintendo_code_client.request_count, guess_reads)
     if states or japan_states or code_states or app_states:
         master, catalog, status = build(states, japan_states, code_states, app_states)
-    japan_price = None
+    japan_price, changed = None, False
     if nintendo_japan_price_client is not None:
         # The Japan eShop's prices, in yen, for the NS/NS2 versions whose shop it is
         # (sold in neither Taiwan nor Hong Kong; the owner, 2026-12-06: 「用日圓」), while
@@ -708,7 +714,6 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         nsuids = sorted({nintendo_japan.shop_nsuid(public["platform_urls"][code]) for public in catalog["games"]
                          for code in shops.get(public["id"], [])})
         japan_price = nintendo_japan_price_client.fetch(nsuids) if nsuids else {"status": "ok", "prices": {}}
-        changed = False
         for key, codes in shops.items():
             state = japan_states.get(key, master["games"][key].get(nintendo_japan.FIELD))
             merged = state
@@ -716,8 +721,48 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                 merged = nintendo_japan.merge_price(merged, code, japan_price, checked_at)
             if merged != state:
                 japan_states[key], changed = merged, True
-        if changed:
-            master, catalog, status = build(states, japan_states, code_states, app_states)
+    launch_reads = None
+    if nintendo_launch_clients is not None:
+        # When the versions out now went on sale (nintendo_launch): from Taiwan's and Hong
+        # Kong's price reads above, then, for a version neither measured, Japan's and the
+        # United States'.
+        starts = {country: (read or {}).get("starts") or {} for country, read in
+                  (("TW", nintendo_taiwan_price), ("HK", nintendo[3] if nintendo is not None else None))}
+        versions, asks = [], {country: set() for country in nintendo_launch.ASKED}
+        for public in catalog["games"]:
+            key = public["id"]
+            if key not in raw_by_key:
+                continue  # Not returned by IGDB today: kept exactly as it was.
+            row = master["games"][key]
+            days = page_days(public, nintendo_launch.PLATFORMS)
+            shared = {code: product["nsuid"] for code, product in official_store.nintendo_products(row.get(official_store.FIELD))}
+            american = nintendo_codes.version_nsuids(row.get(nintendo_codes.FIELD))
+            for code, day in days.items():
+                if not nintendo_launch.wanted(row.get(nintendo_launch.FIELD), code, day, today):
+                    continue
+                japanese = (nintendo_japan.current(row.get(nintendo_japan.FIELD), code, checked_at)[0] or {}).get("nsuid")
+                products = {"TW": shared.get(code), "HK": shared.get(code), "JP": japanese, "US": american.get(code)}
+                versions.append((key, code, day, products))
+                if not any(nintendo_launch.merge(None, raw_by_key[key], code, day,
+                                                 {country: (products[country], starts[country].get(products[country]))},
+                                                 checked_at) for country in starts):
+                    for country, nsuids in asks.items():
+                        nsuids.update({products[country]} - {None})
+        launch_reads = {}
+        for country, client_ in nintendo_launch_clients.items():
+            read = client_.fetch(sorted(asks[country])) if asks[country] else {"status": "ok", "prices": {}}
+            starts[country] = read.get("starts") or {}
+            launch_reads[country] = {"status": read["status"], "requested": len(asks[country]),
+                                     "request_count": client_.request_count}
+        for key, code, day, products in versions:
+            state = launch_states.get(key, master["games"][key].get(nintendo_launch.FIELD))
+            merged = nintendo_launch.merge(state, raw_by_key[key], code, day, {
+                country: (products[country], found.get(products[country])) for country, found in starts.items()}, checked_at)
+            if merged != state:
+                launch_states[key], changed = merged, True
+    if changed:
+        master, catalog, status = build(states, japan_states, code_states, app_states)
+    if japan_price is not None:
         status["nintendo_japan_prices"] = {
             "status": japan_price["status"], "request_count": nintendo_japan_price_client.request_count,
             "requested": len(nsuids), "priced": sum(1 for value in japan_price["prices"].values() if value)}
@@ -768,6 +813,9 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         catalog["games"] + catalog.get("undated_games", []))
     # How many NS/NS2 versions count down to Nintendo Japan's 00:00, and how many as before.
     status["release_times"] = release_time_summary(catalog["games"])
+    # When the versions really went on sale, against the day and time the site gives them.
+    if launch_reads is not None:
+        status["nintendo_launch_times"] = nintendo_launch.summary(catalog["games"], launch_reads)
     # IGDB's release-date statuses: which of them the launch days leave out (launch_records).
     status["igdb_date_statuses"] = igdb_status_summary(
         master["games"], [row["id"] for row in catalog["games"] + catalog.get("undated_games", [])])
@@ -841,6 +889,8 @@ def main(argv=None):
                                              nintendo_code_client=code_client,
                                              nintendo_japan_price_client=NintendoPriceClient(country="JP"),
                                              nintendo_taiwan_price_client=NintendoPriceClient(country="TW"),
+                                             nintendo_launch_clients={country: NintendoPriceClient(country=country)
+                                                                      for country in nintendo_launch.ASKED},
                                              exchange_rate_client=ExchangeRateClient(),
                                              nintendo_app_client=app_client,
                                              requested_ids=tuple(popularity.REQUESTED_GAMES))

@@ -18,7 +18,7 @@ from . import popularity
 from .popularity import REQUESTED_GAMES, listed_on_request
 from .languages import platform_editions, platform_language_support
 from .taiwan_releases import official_releases
-from . import nintendo_apps, nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_official, nintendo_taiwan_search, official_store
+from . import nintendo_apps, nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_launch, nintendo_official, nintendo_taiwan_search, official_store
 
 PLATFORMS = {130: {"id": 130, "name": "Nintendo Switch", "code": "NS"},
              167: {"id": 167, "name": "PlayStation 5", "code": "PS5"},
@@ -282,7 +282,8 @@ def _taiwan_or_hong_kong_nintendo(url):
 
 def normalize_game(game, start: date, end: date, checked_at: str, *, previous=None, name_registry=None,
                    release_registry=None, language_registry=None, store_state=_FROM_PREVIOUS,
-                   japan_state=_FROM_PREVIOUS, code_state=_FROM_PREVIOUS, app_state=_FROM_PREVIOUS):
+                   japan_state=_FROM_PREVIOUS, code_state=_FROM_PREVIOUS, app_state=_FROM_PREVIOUS,
+                   launch_state=_FROM_PREVIOUS):
     if not isinstance(game, dict) or type(game.get("id")) is not int or game["id"] <= 0:
         raise CollectionError("invalid_game_identity")
     hypes = game.get("hypes")
@@ -460,6 +461,11 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     apps = nintendo_apps.validated_state(
         game, (previous or {}).get(nintendo_apps.FIELD) if app_state is _FROM_PREVIOUS else app_state, checked_at,
         nintendo_codes.version_applications(code_reads), {product["nsuid"] for _, product in products})
+    # When the versions really went on sale, where an eShop's launch discount says (nintendo_launch).
+    launch_days = {row["platform"]: date.fromisoformat(row["date"]) for row in earlier_releases + calendar_releases}
+    launches = nintendo_launch.validated_state(
+        game, (previous or {}).get(nintendo_launch.FIELD) if launch_state is _FROM_PREVIOUS else launch_state,
+        checked_at, launch_days)
     platform_urls = {"PS5": playstation_urls[0]} if playstation_urls else {}
     unsold = set()
     for code, product in products:
@@ -519,6 +525,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
               "playstation_url": playstation_urls[0] if playstation_urls else None,
               "platform_urls": dict(sorted(platform_urls.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
               "platform_prices": dict(sorted(prices.items(), key=lambda item: ("NS", "NS2", "PS5").index(item[0]))),
+              "platform_on_sale": nintendo_launch.public(launches, launch_days),
               "platform_demos": official_store.platform_demos(store, checked_at),
               "platform_play_modes": dict(sorted({**official_store.platform_play_modes(store, checked_at),
                                                   **nintendo_japan.play_modes(japan, checked_at, tracked_codes)}.items(),
@@ -537,6 +544,8 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
         result[nintendo_codes.FIELD] = code_reads
     if apps:
         result[nintendo_apps.FIELD] = apps
+    if launches:
+        result[nintendo_launch.FIELD] = launches
     result.update(describe(game, previous=previous, official_candidates=description_candidates(
         game, language_registry=language_registry, release_registry=release_registry, name_registry=name_registry,
         nintendo=nintendo_official.description_candidates(game, products))))
@@ -603,14 +612,15 @@ def popscore_at_bar(row, cuts):
 
 def release_time_summary(rows):
     """The 08:30 receipt's NS/NS2 release times: versions shown at Nintendo
-    Japan's 00:00 (a Japan day, or a Taiwan or Hong Kong day carrying Japan's)
-    and those kept as before (an official day alone, or IGDB's)."""
+    Japan's 00:00 (a Japan day, or a Taiwan or Hong Kong day with Japan's a day
+    later) and those shown at 00:00 Taiwan time (an official day alone or the
+    same as Japan's, since 2026-12-22, or IGDB's)."""
     counts = {code: {"japan_time": 0, "kept": 0} for code in nintendo_japan.PLATFORMS}
     for row in rows:
         for release in row.get("releases", []):
             if release.get("platform") in counts:
-                japan = release.get("japan_date") or (release.get("region") == "japan"
-                                                      and release.get("source") == "official_registry")
+                japan = (release.get("japan_date") or "") > release["date"] or (
+                    release.get("region") == "japan" and release.get("source") == "official_registry")
                 counts[release["platform"]]["japan_time" if japan else "kept"] += 1
     return counts
 
@@ -799,10 +809,10 @@ def validate_retained_candidate(row, id_, checked_at):
 
 def build_documents(raw_games, *, start: date, checked_at: str, previous=None, source=None, name_registry=None,
                     release_registry=None, language_registry=None, retained_unavailable_ids=(), popscore=None,
-                    store_states=None, japan_states=None, code_states=None, app_states=None):
+                    store_states=None, japan_states=None, code_states=None, app_states=None, launch_states=None):
     """store_states: this run's Taiwan store checks by game, japan_states its Nintendo Japan
     lookups, code_states its US eShop code reads, app_states its program ID asks and Hong
-    Kong page checks; other games keep their stored state."""
+    Kong page checks, launch_states its launch times; other games keep their stored state."""
     end = start + timedelta(days=365)
     prior_games = (previous or {}).get("games") or {}
     games = {}
@@ -820,7 +830,9 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
                                     code_state=(code_states[key] if code_states and key in code_states
                                                 else _FROM_PREVIOUS),
                                     app_state=(app_states[key] if app_states and key in app_states
-                                               else _FROM_PREVIOUS))
+                                               else _FROM_PREVIOUS),
+                                    launch_state=(launch_states[key] if launch_states and key in launch_states
+                                                  else _FROM_PREVIOUS))
     retained_ids = list(retained_unavailable_ids)
     if (any(type(id_) is not int or id_ <= 0 for id_ in retained_ids)
             or len(set(retained_ids)) != len(retained_ids)):
@@ -848,7 +860,7 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
         if row["calendar_eligible"] or undated_with_steam(row):
             (public if row["calendar_eligible"] else undated_public).append(
                 {key: deepcopy(value) for key, value in row.items()
-                 if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, nintendo_apps.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
+                 if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, nintendo_apps.FIELD, nintendo_launch.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
     # A requested game may have only a day from before the calendar (REQUESTED_GAMES).
     public.sort(key=lambda row: (min(r["date"] for r in row["releases"] or row["earlier_releases"]), row["id"]))
     undated_public.sort(key=lambda row: row["id"])

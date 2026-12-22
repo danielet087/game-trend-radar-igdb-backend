@@ -27,8 +27,8 @@ TAIWAN_CURRENCY = "TWD"
 JAPAN_SOURCE_NAME = "任天堂 eShop 日本"
 JAPAN_CURRENCY = "JPY"
 # The price service's country: its currency and language. Taiwan and Hong Kong
-# give a product the same ID.
-COUNTRIES = {"HK": (CURRENCY, "zh"), "TW": (TAIWAN_CURRENCY, "zh"), "JP": (JAPAN_CURRENCY, "ja")}
+# give a product the same ID. The United States is asked only for launch times (nintendo_launch).
+COUNTRIES = {"HK": (CURRENCY, "zh"), "TW": (TAIWAN_CURRENCY, "zh"), "JP": (JAPAN_CURRENCY, "ja"), "US": ("USD", "en")}
 MAX_IDS = 50
 MAX_REQUESTS = 6
 TIMEOUT_SECONDS = 10
@@ -86,6 +86,16 @@ def parse_price(row, now, currency=CURRENCY):
     return result
 
 
+def discount_start(row, now):
+    """When the discount of a product on sale started, or None: the time it went on
+    sale when it launched with one (nintendo_launch)."""
+    discount = row.get("discount_price")
+    if row.get("sales_status") != "onsale" or not isinstance(discount, dict):
+        return None
+    start = _stamp(discount.get("start_datetime"))
+    return start if start and datetime.fromisoformat(start.replace("Z", "+00:00")) <= now else None
+
+
 def _rows(document, requested, country):
     """{nsuid: its row} for the requested IDs, or None when the reply is off."""
     if (country not in COUNTRIES or not isinstance(document, dict) or document.get("country") != country
@@ -108,6 +118,12 @@ def parse_prices(document, requested, now, country="HK"):
     return None if rows is None else {nsuid: parse_price(row, now, COUNTRIES[country][0]) for nsuid, row in rows.items()}
 
 
+def parse_starts(document, requested, now, country="HK"):
+    """{nsuid: its discount's start} for the requested IDs that have one, or None when the reply is off."""
+    rows = _rows(document, requested, country)
+    return None if rows is None else {nsuid: start for nsuid, row in rows.items() if (start := discount_start(row, now))}
+
+
 def parse_sales(document, requested, country="HK"):
     """{nsuid: the price service's sales_status, or None} for the requested IDs,
     or None when the reply is off."""
@@ -118,7 +134,8 @@ def parse_sales(document, requested, country="HK"):
 
 class NintendoPriceClient:
     """Hong Kong eShop prices for the matched products (country TW: the Taiwan
-    eShop's, in Taiwan dollars; JP: the Japan eShop's, in yen), a few requests a day."""
+    eShop's, in Taiwan dollars; JP: the Japan eShop's, in yen; US: for launch times
+    alone), a few requests a day."""
     def __init__(self, session=None, *, clock=None, country="HK"):
         if country not in COUNTRIES:
             raise ValueError("unknown eShop country")
@@ -166,11 +183,17 @@ class NintendoPriceClient:
         return status if ids else "ok", found
 
     def fetch(self, nsuids):
-        """{"status": ok|partial|unavailable|rate_limited, "prices": {nsuid: price or None}}."""
+        """{"status": ok|partial|unavailable|rate_limited, "prices": {nsuid: price or None},
+        "starts": {nsuid: its discount's start, for a product on sale with one}}."""
+        starts = {}
+
+        def parse(document, batch):
+            now = self.clock()
+            starts.update(parse_starts(document, batch, now, self.country) or {})
+            return parse_prices(document, batch, now, self.country)
         try:
-            status, prices = self._read(
-                nsuids, lambda document, batch: parse_prices(document, batch, self.clock(), self.country))
-            return {"status": status, "prices": prices}
+            status, prices = self._read(nsuids, parse)
+            return {"status": status, "prices": prices, "starts": starts}
         finally:
             if self._owns_session:
                 self.session.close()
