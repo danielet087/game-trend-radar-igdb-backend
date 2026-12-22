@@ -1,5 +1,7 @@
-"""The Hong Kong Nintendo eShop: a product's page and its current price; and the
-Japan eShop's price, in yen, for a version only Japan's eShop sells (the owner,
+"""The Hong Kong Nintendo eShop: a product's page and its current price; the
+Taiwan eShop's price for the same product, in Taiwan dollars, which the site
+shows when Taiwan sells it (the owner, 2026-12-22; the link stays Hong Kong's:
+Taiwan's product pages do not open, in Taiwan either); and the Japan eShop's price, in yen, for a version only Japan's eShop sells (the owner,
 2026-12-06: 「用日圓」, Coral Island's Switch 2 version).
 
 Title IDs come only from Nintendo's own Taiwan and Hong Kong listings
@@ -20,10 +22,13 @@ import requests
 PRICE_URL = "https://api.ec.nintendo.com/v1/price"
 SOURCE_NAME = "任天堂 eShop 香港"
 CURRENCY = "HKD"
+TAIWAN_SOURCE_NAME = "任天堂 eShop 台灣"
+TAIWAN_CURRENCY = "TWD"
 JAPAN_SOURCE_NAME = "任天堂 eShop 日本"
 JAPAN_CURRENCY = "JPY"
-# The price service's country: its currency and language.
-COUNTRIES = {"HK": (CURRENCY, "zh"), "JP": (JAPAN_CURRENCY, "ja")}
+# The price service's country: its currency and language. Taiwan and Hong Kong
+# give a product the same ID.
+COUNTRIES = {"HK": (CURRENCY, "zh"), "TW": (TAIWAN_CURRENCY, "zh"), "JP": (JAPAN_CURRENCY, "ja")}
 MAX_IDS = 50
 MAX_REQUESTS = 6
 TIMEOUT_SECONDS = 10
@@ -112,8 +117,8 @@ def parse_sales(document, requested, country="HK"):
 
 
 class NintendoPriceClient:
-    """Hong Kong eShop prices for the matched products (country JP: the Japan
-    eShop's, in yen), a few requests a day."""
+    """Hong Kong eShop prices for the matched products (country TW: the Taiwan
+    eShop's, in Taiwan dollars; JP: the Japan eShop's, in yen), a few requests a day."""
     def __init__(self, session=None, *, clock=None, country="HK"):
         if country not in COUNTRIES:
             raise ValueError("unknown eShop country")

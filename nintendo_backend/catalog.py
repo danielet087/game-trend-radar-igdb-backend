@@ -453,7 +453,8 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     for code, product in products:
         if nintendo_apps.sold(apps, product["nsuid"]) is False:
             # Hong Kong's eShop does not sell it (its page is gone): Nintendo Taiwan's site
-            # search, where its Taiwan day is, without a price (the owner, 2026-12-07 13:31).
+            # search, where its Taiwan day is, without Hong Kong's price (the owner,
+            # 2026-12-07 13:31); Taiwan's, when its eShop sells it, shows (2026-12-22).
             evidence = (store.get(code) or {}).get("evidence") or {}
             platform_urls[code] = nintendo_taiwan_search.page_url(
                 evidence.get("title") or product.get("tw_title") or product["titles"][0])
@@ -464,7 +465,7 @@ def normalize_game(game, start: date, end: date, checked_at: str, *, previous=No
     # (the owner, 2026-12-05: 「任天堂 eShop（日本）」, Coral Island's NS2 version),
     # unless IGDB links a Taiwan or Hong Kong Nintendo page.
     local_page = any(_taiwan_or_hong_kong_nintendo(url) for url in nintendo_urls)
-    prices = {code: row for code, row in official_store.platform_prices(store, checked_at).items() if code not in unsold}
+    prices = official_store.platform_prices(store, checked_at, unsold)
     for code in ("NS", "NS2"):
         product, _ = nintendo_japan.current(japan, code, checked_at)
         if code in tracked_codes and code not in platform_urls and not local_page and product and product.get("nsuid"):

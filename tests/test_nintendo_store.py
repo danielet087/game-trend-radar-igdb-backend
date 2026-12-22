@@ -205,7 +205,7 @@ class Pages:
 
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
-              games=None, search=None, codes=None, japan_prices=None, rates=None, apps=None):
+              games=None, search=None, codes=None, japan_prices=None, rates=None, apps=None, taiwan_prices=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -216,7 +216,7 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    nintendo_page_client=OfficialDescriptionClient(pages, cache=cache),
                    nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes,
                    nintendo_japan_price_client=japan_prices, exchange_rate_client=rates,
-                   nintendo_app_client=apps), pages
+                   nintendo_app_client=apps, nintendo_taiwan_price_client=taiwan_prices), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
@@ -245,7 +245,7 @@ def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every
     summary = status["nintendo_official"]
     assert summary["pages"][TW_URL] == {"status": "ok", "entry_count": 7}
     assert summary["platforms"]["NS2"] == {"game_count": 2, "matched_count": 2, "taiwan_date_count": 2,
-                                           "eshop_link_count": 2, "price_count": 2, "eshop_language_count": 1,
+                                           "eshop_link_count": 2, "price_count": 2, "taiwan_price_count": 0, "eshop_language_count": 1,
                                            "taiwan_language_count": 0}
     assert summary["languages"] == {"due_count": 2, "request_count": 2, "outcomes": {"ok": 1, "unavailable": 1}}
     assert summary["official_name_count"] == 1 and summary["price"]["product_count"] == 2
@@ -895,3 +895,36 @@ def test_a_version_without_a_taiwan_or_hong_kong_product_is_looked_for_until_a_m
                                        apps=Apps({("0400aaaabbbb0000", "HK"): METAPHOR}))
     assert master["games"]["igdb:1001"][S.FIELD]["NS2"]["product"]["matched_by"] == "app"
     assert status["nintendo_apps"]["asia"]["NS2"]["found"] == 1
+
+
+def test_a_version_the_taiwan_eshop_sells_shows_its_taiwan_dollar_price_and_the_hong_kong_link():
+    """The owner, 2026-12-22: 「1. 對 2. 看不到」 (Taiwan's product page does not open)."""
+    taiwan = Prices({METAPHOR: price(regular=199100, final=199100)})
+    (master, public, status), _ = collected(taiwan_prices=taiwan)
+    games = {row["igdb_id"]: row for row in public["games"]}
+    assert taiwan.calls == [sorted([METAPHOR, OCARINA])]
+    assert games[1001]["platform_prices"]["NS2"] == {
+        "currency": "TWD", "free": False, "final_cents": 199100, "status": "onsale", "source": "任天堂 eShop 台灣",
+        "source_url": METAPHOR_URL, "checked_at": CHECKED}
+    assert games[1001]["platform_urls"] == {"NS2": METAPHOR_URL}
+    # Taiwan does not sell it: Hong Kong's price, as before.
+    assert (games[1002]["platform_prices"]["NS2"]["currency"], games[1002]["platform_prices"]["NS2"]["final_cents"]) == ("HKD", 44900)
+    summary = status["nintendo_official"]
+    assert summary["platforms"]["NS2"]["price_count"] == 2 and summary["platforms"]["NS2"]["taiwan_price_count"] == 1
+    assert summary["taiwan_price"] == {"status": "ok", "request_count": 1, "product_count": 2, "priced_count": 1}
+    validate_bundle(dict(zip(FILES, (master, public, status))), now=NOW)
+    # The next day's failed Taiwan read keeps the Taiwan price (its check is under a week old).
+    (_, public, _), _ = collected(master, "2026-11-21T00:30:00Z", date(2026, 11, 21),
+                                  taiwan_prices=Prices(status="unavailable"))
+    kept = {row["igdb_id"]: row for row in public["games"]}[1001]["platform_prices"]["NS2"]
+    assert (kept["currency"], kept["checked_at"]) == ("TWD", CHECKED)
+    # Taiwan answers that it no longer sells it: Hong Kong's again.
+    (_, public, _), _ = collected(master, "2026-11-21T00:30:00Z", date(2026, 11, 21), taiwan_prices=Prices({}))
+    assert {row["igdb_id"]: row for row in public["games"]}[1001]["platform_prices"]["NS2"]["currency"] == "HKD"
+
+
+def test_a_version_hong_kong_does_not_sell_shows_only_a_taiwan_price():
+    state = nintendo_state(metaphor())
+    assert S.platform_prices(state, CHECKED, {"NS2"}) == {}
+    state["NS2"].update(taiwan_price={"currency": "TWD", **price(regular=199100, final=199100)}, taiwan_price_checked_at=CHECKED)
+    assert S.platform_prices(state, CHECKED, {"NS2"})["NS2"]["currency"] == "TWD"
