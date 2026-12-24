@@ -53,8 +53,8 @@ FAR_INTERVAL_DAYS, NEAR_WINDOW_DAYS = 3, 14
 # 「以最新平台一個月後 就刪掉遊戲價格」, 「從NS2平台被抓到要準備上市的時候 之前舊平台價格就要開始追蹤」):
 # while one version has an upcoming day, until this long after its latest
 # version's day; an old version's price is read again while another is coming.
-# A released PS5 version's Taiwan product page is read every three days for it;
-# its Taiwan day stays final.
+# A released PS5 version's Taiwan product page is read every three days for it
+# (longer while it has a demo, without a price: is_due); its Taiwan day stays final.
 PRICE_DAYS_AFTER_RELEASE = 30
 # Steam's day is not known here: IGDB's PC day stands in for it, counted this
 # many days later in case Steam's is later.
@@ -697,8 +697,10 @@ def is_due(state, game, release_day, today, until=None):
     answer (an error, the budget or a rate limit) is repeated the next day.
     After release, a confirmed Taiwan product is read every 3 days for its price
     while the game's prices are read (until: price_until(); by default
-    PRICE_DAYS_AFTER_RELEASE after the PS5 day); one the store has not
-    confirmed is checked daily for RECHECK_DAYS_AFTER_RELEASE days (2026-12-05).
+    PRICE_DAYS_AFTER_RELEASE after the PS5 day), and as long as it has a demo:
+    stores take demos down after the launch (the owner, 2026-12-24). One the
+    store has not confirmed is checked daily for RECHECK_DAYS_AFTER_RELEASE days
+    (2026-12-05).
     """
     entry = (state or {}).get("PS5") or {}
     last = _day(entry.get("checked_at"))
@@ -747,15 +749,19 @@ def is_due(state, game, release_day, today, until=None):
                                      or last < RECHECK_SINCE and since <= PRICE_DAYS_AFTER_RELEASE)
         product = entry["evidence"].get("product_id")
         until = until or release_day + timedelta(days=PRICE_DAYS_AFTER_RELEASE)
-        return bool(product) and today <= until and (today - last).days >= FAR_INTERVAL_DAYS
+        wanted = today <= until or bool(entry["evidence"].get("demo"))
+        return bool(product) and wanted and (today - last).days >= FAR_INTERVAL_DAYS
     if today >= release_day:
         return True
     interval = 1 if (release_day - today).days <= NEAR_WINDOW_DAYS else FAR_INTERVAL_DAYS
     return (today - last).days >= interval
 
 
-def merge(state, game, report, checked_at):
-    """The game's next state from this run's Taiwan result (or None: not checked)."""
+def merge(state, game, report, checked_at, priced=True):
+    """The game's next state from this run's Taiwan result (or None: not checked).
+
+    priced: whether the game's prices are still read (price_until); a read after
+    that is for the demo alone and keeps no price."""
     taiwan = report.get("taiwan") if isinstance(report, dict) else None
     previous = (state or {}).get("PS5") or {}
     if not isinstance(taiwan, dict) or taiwan.get("outcome") not in OUTCOMES:
@@ -773,10 +779,14 @@ def merge(state, game, report, checked_at):
         evidence = valid_evidence(_resolved_extras(taiwan.get("evidence"), previous.get("evidence")))
         entry.update(request_url=taiwan.get("url") if evidence else None, evidence=evidence,
                      confirmed_at=checked_at if evidence else None)
+        if evidence and not priced:
+            evidence["price"] = None
+            (evidence.get("early_access") or {}).pop("price", None)
     elif taiwan["outcome"] in ANSWERS:
         if _final(previous.get("evidence"), previous.get("confirmed_at")):
-            # A day confirmed on or after release stays; only its price goes.
+            # A day confirmed on or after release stays; its price and demo go.
             entry["evidence"] = {**deepcopy(previous["evidence"]), "price": None}
+            entry["evidence"].pop("demo", None)
         else:
             # The store answered without this item: its earlier data no longer stands.
             entry.update(request_url=None, evidence=None, confirmed_at=None)

@@ -340,8 +340,9 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         checked = checked if isinstance(checked, dict) else {}
         for raw in due_games:
             key = "igdb:" + str(raw["id"])
+            until = price_until.get(key)
             merged = official_store.merge(master["games"][key].get(official_store.FIELD), raw,
-                                          checked.get(key), checked_at)
+                                          checked.get(key), checked_at, priced=until is None or today <= until)
             if merged is not None:
                 states[key] = merged
             if key in candidate_keys and ((checked.get(key) or {}).get("taiwan") or {}).get("outcome") in official_store.ANSWERS:
