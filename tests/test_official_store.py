@@ -491,6 +491,41 @@ def test_an_old_ps5_versions_price_is_read_again_while_another_version_is_coming
     assert not S.is_due(later, game(), date(2027, 1, 28), date(2027, 3, 4))
 
 
+# 2026-12-24, the owner: 「有些遊戲上市後 DEMO被拿掉了 但我們網頁還顯示有DEMO」.
+def test_a_released_version_with_a_demo_is_read_after_its_prices_are_not():
+    old, until = date(2026, 8, 5), date(2026, 9, 4)
+    with_demo = state(checked="2026-12-05T03:00:00Z", evidence=evidence(demo=demo()))
+    assert S.is_due(with_demo, game(), old, date(2026, 12, 9), until)
+    assert S.is_due(with_demo, game(), old, date(2026, 12, 9))
+    assert not S.is_due(state(checked="2026-12-07T03:00:00Z", evidence=evidence(demo=demo())), game(), old,
+                        date(2026, 12, 9), until)  # Read 2 days ago.
+    assert not S.is_due(state(checked="2026-12-07T03:00:00Z"), game(), old, date(2026, 12, 25), until)  # No demo.
+
+
+def test_a_demo_the_store_took_down_goes_and_one_it_did_not_answer_for_stays():
+    price = {"currency": "TWD", "status": "onsale", "regular_cents": 199000, "final_cents": 199000,
+             "discount_ends_at": None}
+    later = "2027-04-20T03:00:00Z"
+    before = state(confirmed="2027-03-05T03:00:00Z", checked="2027-03-05T03:00:00Z", evidence=evidence(demo=demo()))
+    # The product's page no longer lists it, or the store no longer has the product.
+    assert S.platform_demos(S.merge(before, game(), report(), later, priced=False), later) == {}
+    gone = S.merge(before, game(), report("unconfirmed"), later, priced=False)
+    assert S.platform_demos(gone, later) == {} and gone["PS5"]["evidence"]["date"] == "2027-03-02"
+    # The demo's own page is gone (resolve_extras gives none).
+    assert S.platform_demos(S.merge(before, game(), report(found=evidence(demo=None)), later), later) == {}
+    # No answer says nothing about it.
+    for outcome in ("unavailable", "rate_limited", "budget_exhausted"):
+        assert S.platform_demos(S.merge(before, game(), report(outcome), later, priced=False), later), outcome
+    unread = report(found=evidence(demo={"product_id": DEMO, "unread": True}))
+    assert S.platform_demos(S.merge(before, game(), unread, later, priced=False), later)
+    # A read for the demo alone brings no price back.
+    found = report(found=evidence(demo=demo(), price=price, early_access=early(price=DELUXE_PRICE)))
+    kept = S.merge(before, game(), found, later, priced=False)
+    assert S.platform_demos(kept, later) and kept["PS5"]["evidence"]["price"] is None
+    assert "price" not in S.platform_early_access(kept, later)["PS5"]
+    assert S.merge(before, game(), found, later)["PS5"]["evidence"]["price"] == price
+
+
 # 2026-12-06, the owner: 「目前PS有商店頁 則以PS商店頁為主 PS商店頁 沒寫日期 那就是日期未定
 # 如果沒有PS商店頁 則一樣用 IGDB來表示」.
 CONCEPT_PAGE = "https://store.playstation.com/zh-hant-tw/concept/10008772"
