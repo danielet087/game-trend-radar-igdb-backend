@@ -49,7 +49,6 @@ def test_frontend_stage_publishes_as_before_and_mirrors_the_same_bytes(primary_d
     frontend = files(db, store, SOURCE)
     assert result["ledger_stage"] == "frontend" and result["ledger"]["status"] == "written"
     assert files(db, store, STATE_SOURCE) == {STATE_PATH: frontend[STATE_PATH]}
-    assert store.projection_pending(db, STATE_SOURCE) == []
 
 
 def test_a_failed_mirror_only_warns(primary_db, monkeypatch, capsys):

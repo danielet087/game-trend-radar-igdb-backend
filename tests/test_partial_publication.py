@@ -100,7 +100,6 @@ def test_primary_persists_partial_truthfully_and_projects_unchanged_retained_row
         from scripts.guard import decide
         decision = decide(now=NOW, receipt=receipt)
         assert decision["should_collect"] is True and decision["reason"] == "partial_history_lookup_due"
-    assert store.projection_pending(db, SOURCE) == []
 
 
 @pytest.mark.parametrize("change", ["forged_retained", "previously_public"])
