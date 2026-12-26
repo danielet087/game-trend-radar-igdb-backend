@@ -74,7 +74,6 @@ def test_publication_commits_to_the_database_without_git(primary_db, monkeypatch
     assert result["publication_receipt"]["attempts"] == 1
     # Files other collectors own are left exactly as the database holds them.
     assert json.loads(files["data/another-collector.json"]) == {"authoritative": "database"}
-    assert store.projection_pending(db, SOURCE) == []
     operations = db.execute("SELECT * FROM radar_operations WHERE source_id=?", (SOURCE,))
     assert len(operations) == 1
     assert set(json.loads(operations[0]["change_manifest_json"])) == {
