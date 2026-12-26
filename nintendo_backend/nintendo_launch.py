@@ -14,6 +14,12 @@ ID for both). A version neither measures is asked for in Japan (its product in
 nintendo_japan) and the United States (its product on the US eShop pages,
 nintendo_codes), from SOON_DAYS before its day until ASK_DAYS after it.
 
+Most products launch without a discount. The hourly looks of the launch nights
+(nintendo_watch) give those the hour they went on sale. The same product's discount,
+exact to the second, takes its place when the two are within an hour; farther apart
+the look stays (it saw the product still closed, or already on sale) and the receipt
+says so.
+
 Nothing here is shown on the site or changes a day; the refresh receipt says
 how each rule did (summary).
 """
@@ -31,7 +37,10 @@ REGIONS = {"TW": "taiwan", "HK": "hong_kong", "JP": "japan", "US": "north_americ
 # Countries asked for the time alone; the others' starts come with the prices.
 ASKED = ("JP", "US")
 BASIS = "launch_discount"
+WATCHED = "hourly_watch"
 MAX_HOURS = 36
+# The looks go on until 04:59 Taiwan time two days after the version's day began.
+MAX_WATCH_HOURS = 53
 SOON_DAYS, ASK_DAYS = 2, 30
 RULES = ("same_day_in_japan", "day_later_in_japan", "japan_only", "igdb_only", "other")
 TAIPEI, NEW_YORK = ZoneInfo("Asia/Taipei"), ZoneInfo("America/New_York")
@@ -50,9 +59,9 @@ def _midnight(day):
     return datetime.combine(day, time(), tzinfo=TAIPEI)
 
 
-def near(at, day):
+def near(at, day, basis=BASIS):
     """Whether an instant is close enough to a version's day to be its launch."""
-    return abs(at - _midnight(day)) <= timedelta(hours=MAX_HOURS)
+    return abs(at - _midnight(day)) <= timedelta(hours=MAX_WATCH_HOURS if basis == WATCHED else MAX_HOURS)
 
 
 def validated_state(game, state, checked_at, days):
@@ -68,32 +77,57 @@ def validated_state(game, state, checked_at, days):
         if not isinstance(entry, dict) or set(entry) != {"time_utc", "country", "nsuid", "basis"}:
             continue
         at, day = _stamp(entry["time_utc"]), days.get(platform)
-        if (at and at <= now and entry["country"] in REGIONS and entry["basis"] == BASIS
+        if (at and at <= now and entry["country"] in REGIONS and entry["basis"] in (BASIS, WATCHED)
                 and isinstance(entry["nsuid"], str) and _NSUID.fullmatch(entry["nsuid"])
-                and (day is None or near(at, day))):
+                and (day is None or near(at, day, entry["basis"]))):
             result[platform] = dict(entry)
     return {"igdb_id": game["id"], **result} if result else None
 
 
 def wanted(state, platform, day, today):
-    """Whether a version's launch is still to be asked for in Japan and the United States."""
-    return (platform not in (state or {}) and day is not None
+    """Whether a discount may still tell when a version launched, or tell it to the second."""
+    return (((state or {}).get(platform) or {}).get("basis") != BASIS and day is not None
             and day - timedelta(days=SOON_DAYS) <= today <= day + timedelta(days=ASK_DAYS))
 
 
-def merge(state, game, platform, day, found, checked_at):
+def look(state, platform, day, watched, checked_at):
+    """The launch the hourly looks gave a version: the one stored, or watched, (country,
+    product, hour) from nintendo_watch.opened; None when there is none near its day."""
+    stored = (state or {}).get(platform)
+    if stored:
+        return stored if stored["basis"] == WATCHED else None
+    at, now = _stamp(watched[2]) if watched else None, _stamp(checked_at)
+    if day is None or not at or not now or at > now or not near(at, day, WATCHED):
+        return None
+    return {"time_utc": watched[2], "country": watched[0], "nsuid": watched[1], "basis": WATCHED}
+
+
+def merge(state, game, platform, day, found, checked_at, seen=None):
     """The game's next state: found is {country: (the version's product there, its
-    discount's start or None)}. A time already stored stays."""
-    if platform in (state or {}) or day is None:
+    discount's start or None)}, seen its look. A discount already stored stays."""
+    if ((state or {}).get(platform) or {}).get("basis") == BASIS or day is None:
         return state
-    now = _stamp(checked_at)
+    now, entry = _stamp(checked_at), seen
     for country in REGIONS:
         nsuid, start = found.get(country) or (None, None)
         at = _stamp(start)
-        if at and at <= now and near(at, day):
-            return {**(state or {}), "igdb_id": game["id"],
-                    platform: {"time_utc": start, "country": country, "nsuid": nsuid, "basis": BASIS}}
-    return state
+        if at and at <= now and near(at, day) and (seen is None or nsuid == seen["nsuid"] and _agree(at, seen)):
+            entry = {"time_utc": start, "country": country, "nsuid": nsuid, "basis": BASIS}
+            break
+    return {**(state or {}), "igdb_id": game["id"], platform: entry} if entry else state
+
+
+def _agree(at, seen):
+    return abs(at - _stamp(seen["time_utc"])) <= timedelta(hours=1)
+
+
+def disagreement(seen, day, found):
+    """The same product's discount start near the version's day but over an hour from its look, or None."""
+    for nsuid, start in found.values() if seen else ():
+        at = _stamp(start)
+        if at and nsuid == seen["nsuid"] and near(at, day) and not _agree(at, seen):
+            return {"watched_utc": seen["time_utc"], "discount_utc": start}
+    return None
 
 
 def public(state, days):

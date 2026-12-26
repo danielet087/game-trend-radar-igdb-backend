@@ -18,7 +18,7 @@ from . import popularity
 from .languages import load_combined_registry as load_language_registry
 from .taiwan_releases import load_combined_registry as load_release_registry
 from .playstation import PlayStationStoreClient, taiwan_store_urls
-from . import exchange_rates, nintendo_apps, nintendo_codes, nintendo_japan, nintendo_launch, nintendo_official, official_store
+from . import exchange_rates, nintendo_apps, nintendo_codes, nintendo_japan, nintendo_launch, nintendo_official, nintendo_watch, official_store
 from .exchange_rates import ExchangeRateClient
 from .nintendo_apps import NintendoAppClient
 from .nintendo_codes import NintendoCodeClient
@@ -197,7 +197,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
             nintendo_schedule_client=None, nintendo_price_client=None, nintendo_page_client=None,
             nintendo_japan_client=None, nintendo_search_client=None, nintendo_code_client=None,
             nintendo_japan_price_client=None, exchange_rate_client=None, nintendo_app_client=None,
-            nintendo_taiwan_price_client=None, nintendo_launch_clients=None, requested_ids=()):
+            nintendo_taiwan_price_client=None, nintendo_launch_clients=None, nintendo_watched=None, requested_ids=()):
     """requested_ids: IGDB games looked up whatever their days (the run passes
     popularity.REQUESTED_GAMES, the games the owner asked for).
     nintendo_page_client: an OfficialDescriptionClient for the matched products'
@@ -210,6 +210,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     nintendo_taiwan_price_client: the Taiwan eShop's prices, in Taiwan dollars (country TW).
     nintendo_launch_clients: {country: the price service's client}, asked only for launch
     times (nintendo_launch.ASKED).
+    nintendo_watched: what the hourly looks of the launch nights saw (nintendo_watch.valid_seen).
     exchange_rate_client: the day's Hong Kong dollar and yen rates to Taiwan dollars (exchange_rates).
     nintendo_app_client: Nintendo's program ID redirects and Hong Kong eShop pages (nintendo_apps)."""
     client.verify_platforms()
@@ -729,7 +730,7 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         # United States'.
         starts = {country: (read or {}).get("starts") or {} for country, read in
                   (("TW", nintendo_taiwan_price), ("HK", nintendo[3] if nintendo is not None else None))}
-        versions, asks = [], {country: set() for country in nintendo_launch.ASKED}
+        versions, disagreements, asks = [], [], {country: set() for country in nintendo_launch.ASKED}
         for public in catalog["games"]:
             key = public["id"]
             if key not in raw_by_key:
@@ -743,22 +744,28 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
                     continue
                 japanese = (nintendo_japan.current(row.get(nintendo_japan.FIELD), code, checked_at)[0] or {}).get("nsuid")
                 products = {"TW": shared.get(code), "HK": shared.get(code), "JP": japanese, "US": american.get(code)}
-                versions.append((key, code, day, products))
+                seen = nintendo_launch.look(row.get(nintendo_launch.FIELD), code, day, nintendo_watched and
+                                            nintendo_watch.opened(nintendo_watched, key, code, products), checked_at)
+                versions.append((key, code, day, products, seen))
                 if not any(nintendo_launch.merge(None, raw_by_key[key], code, day,
                                                  {country: (products[country], starts[country].get(products[country]))},
                                                  checked_at) for country in starts):
                     for country, nsuids in asks.items():
-                        nsuids.update({products[country]} - {None})
+                        # A version whose hour was seen is asked for only in the eShop that showed it.
+                        if seen is None or seen["country"] == country:
+                            nsuids.update({products[country]} - {None})
         launch_reads = {}
         for country, client_ in nintendo_launch_clients.items():
             read = client_.fetch(sorted(asks[country])) if asks[country] else {"status": "ok", "prices": {}}
             starts[country] = read.get("starts") or {}
             launch_reads[country] = {"status": read["status"], "requested": len(asks[country]),
                                      "request_count": client_.request_count}
-        for key, code, day, products in versions:
+        for key, code, day, products, seen in versions:
+            found = {country: (products[country], read.get(products[country])) for country, read in starts.items()}
+            if (differ := nintendo_launch.disagreement(seen, day, found)) is not None:
+                disagreements.append({"id": key, "platform": code, **differ})
             state = launch_states.get(key, master["games"][key].get(nintendo_launch.FIELD))
-            merged = nintendo_launch.merge(state, raw_by_key[key], code, day, {
-                country: (products[country], found.get(products[country])) for country, found in starts.items()}, checked_at)
+            merged = nintendo_launch.merge(state, raw_by_key[key], code, day, found, checked_at, seen)
             if merged != state:
                 launch_states[key], changed = merged, True
     if changed:
@@ -816,7 +823,8 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
     status["release_times"] = release_time_summary(catalog["games"])
     # When the versions really went on sale, against the day and time the site gives them.
     if launch_reads is not None:
-        status["nintendo_launch_times"] = nintendo_launch.summary(catalog["games"], launch_reads)
+        status["nintendo_launch_times"] = {**nintendo_launch.summary(catalog["games"], launch_reads),
+                                           "disagreements": disagreements}
     # IGDB's release-date statuses: which of them the launch days leave out (launch_records).
     status["igdb_date_statuses"] = igdb_status_summary(
         master["games"], [row["id"] for row in catalog["games"] + catalog.get("undated_games", [])])
@@ -833,6 +841,20 @@ def collect(client, *, start: date, previous=None, checked_at=None, page_size=50
         if master["games"][key] != previous["games"][key]:
             raise CollectionError("retained_candidate_changed")
     return master, catalog, status
+
+
+def watch_list(master, catalog, today, checked_at):
+    """The versions the hourly looks of the next nights ask for (nintendo_watch.plan)."""
+    rows = []
+    for public in catalog["games"]:
+        row = master["games"][public["id"]]
+        shared = {code: product["nsuid"] for code, product in official_store.nintendo_products(row.get(official_store.FIELD))}
+        for release in public["releases"] + (public.get("earlier_releases") or []):
+            code = release["platform"]
+            if code in nintendo_watch.PLATFORMS and code not in public["platform_on_sale"]:
+                japanese = (nintendo_japan.current(row.get(nintendo_japan.FIELD), code, checked_at)[0] or {}).get("nsuid")
+                rows.append((public["id"], code, date.fromisoformat(release["date"]), shared.get(code), japanese))
+    return nintendo_watch.plan(rows, today, checked_at)
 
 
 def write_json_atomic(path: Path, document):
@@ -858,6 +880,8 @@ def main(argv=None):
     parser.add_argument("--nintendo-languages", default="data/nintendo_languages.json")
     parser.add_argument("--playstation-releases", default="data/playstation_release_dates.json")
     parser.add_argument("--playstation-languages", default="data/playstation_languages.json")
+    parser.add_argument("--watch-list", help="the hourly looks' list: the last one is read, the next one written (nintendo_watch)")
+    parser.add_argument("--watch-seen", help="what the hourly looks saw")
     parser.add_argument("--today", type=date.fromisoformat, default=None)
     args = parser.parse_args(argv)
     out = Path(args.output_dir)
@@ -868,6 +892,8 @@ def main(argv=None):
         language_registry = load_language_registry(args.nintendo_languages, args.playstation_languages)
         client = IGDBClient(os.environ.get("TWITCH_CLIENT_ID", ""), os.environ.get("TWITCH_CLIENT_SECRET", ""))
         start = args.today or datetime.now(ZoneInfo("Asia/Taipei")).date()
+        now = datetime.now(timezone.utc)
+        watched = nintendo_watch.valid_seen(nintendo_watch.read(args.watch_seen), now) if args.watch_seen else None
         # One page cache: a product page read for its languages is not requested again for its description.
         pages = {}
         official_descriptions = OfficialDescriptionClient(cache=pages)
@@ -894,6 +920,7 @@ def main(argv=None):
                                                                       for country in nintendo_launch.ASKED},
                                              exchange_rate_client=ExchangeRateClient(),
                                              nintendo_app_client=app_client,
+                                             nintendo_watched=watched,
                                              requested_ids=tuple(popularity.REQUESTED_GAMES))
         finally:
             official_descriptions.close()
@@ -901,6 +928,10 @@ def main(argv=None):
             japan_client.close()
             code_client.close()
             app_client.close()
+        if watched is not None and args.watch_list:
+            status["nintendo_watch"] = nintendo_watch.report(
+                nintendo_watch.valid_list(nintendo_watch.read(args.watch_list)), watched, start)
+            nintendo_watch.write(args.watch_list, watch_list(master, catalog, start, status["generated_at"]))
         # All public/ledger gates passed; any retained lookup gap remains explicit.
         write_json_atomic(out / "nintendo_master.json", master)
         write_json_atomic(out / "nintendo_upcoming.json", catalog)

@@ -206,7 +206,7 @@ class Pages:
 
 def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, prices=None, pages=None, japan=None,
               games=None, search=None, codes=None, japan_prices=None, rates=None, apps=None, taiwan_prices=None,
-              launch_clients=None):
+              launch_clients=None, watched=None):
     pages, cache = pages or Pages(), {}
     # As in a run: the product pages read for languages are reused for the descriptions.
     descriptions = OfficialDescriptionClient(pages, cache=cache)
@@ -218,7 +218,7 @@ def collected(previous=None, checked_at=CHECKED, start=START, schedules=None, pr
                    nintendo_japan_client=japan, nintendo_search_client=search, nintendo_code_client=codes,
                    nintendo_japan_price_client=japan_prices, exchange_rate_client=rates,
                    nintendo_app_client=apps, nintendo_taiwan_price_client=taiwan_prices,
-                   nintendo_launch_clients=launch_clients), pages
+                   nintendo_launch_clients=launch_clients, nintendo_watched=watched), pages
 
 
 def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every_row():
