@@ -575,7 +575,7 @@ def _listed_entry(listed):
 
 
 def apply_switch_languages(languages, state, checked_at):
-    """NS/NS2 languages from Nintendo's own pages, after the reviewed lists.
+    """NS/NS2 languages from Nintendo's own pages, else the reviewed lists.
 
     Nintendo Taiwan's site search lists each product's languages
     (current_taiwan_languages), naming each Chinese script; complete when it
@@ -586,9 +586,10 @@ def apply_switch_languages(languages, state, checked_at):
     and otherwise only "Chinese". Nintendo Taiwan's 對應中文 mark proves Chinese
     for a Switch game, not which script.
 
-    A reviewed complete list stays. Then Taiwan's complete list, then the
-    page's complete list; a reviewed partial list gives way only to those.
-    Then Taiwan's partial list, then the page's partial list, then the mark.
+    Taiwan's complete list comes first, then the page's complete list: read
+    again and again, they follow the store. A reviewed list, typed in once,
+    gives way only to those. Then Taiwan's partial list, then the page's
+    partial list, then the mark.
     A Taiwan list without Chinese gives way where another official source says
     Chinese (the mark, the page or a reviewed list). Where the mark says
     Chinese and the page lists none, only the mark's Chinese stands; where both
@@ -598,7 +599,7 @@ def apply_switch_languages(languages, state, checked_at):
     changed = []
     for code in NINTENDO_PLATFORMS:
         existing = languages.get(code)
-        if existing is None or existing.get("complete"):
+        if existing is None:
             continue
         listed = current_taiwan_languages(state, code, checked_at)
         page = current_languages(state, code, checked_at)
