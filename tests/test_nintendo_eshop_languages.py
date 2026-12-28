@@ -331,6 +331,23 @@ def test_taiwan_s_full_list_comes_first_and_a_partial_one_after_a_complete_page(
     assert support(with_list(state(platform="NS2"), listed(), platform="NS2"), platform=508)["region"] == "taiwan"
 
 
+def test_a_reviewed_list_stands_only_while_no_official_page_gives_a_complete_one():
+    reviewed = {"igdb:2001": {"igdb_id": 2001, "name_en": "Sakura Fantasy", "platforms": {"NS": {
+        "region": "australia", "supported_languages": ["en", "ja", "zh-Hant", "pl"], "complete": True,
+        "source": "任天堂澳洲官方商品語言資料", "source_url": "https://ec.nintendo.com/AU/en/titles/70010000123915",
+        "checked_at": "2026-10-04T06:46:35Z", "evidence_type": "official_product_languages"}}}}
+    def region(store):
+        row = normalize_game(sakura_game(), START, END, CHECKED, store_state=store, language_registry=reviewed)
+        return row["platform_language_support"]["NS"]["region"]
+    assert region(with_list(state(read()), listed())) == "taiwan"
+    assert region(state(read())) == "hong_kong"
+    # Nothing read, an old read, or one that names only some languages: the reviewed list.
+    assert region(state()) == region(with_list(state(), listed(checked="2026-10-20T00:30:00Z"))) == "australia"
+    assert region(with_list(state(read(**UNSPECIFIED), marked=True), listed(("zh-Hant",)))) == "australia"
+    # A Taiwan list without Chinese does not undo the reviewed Chinese.
+    assert region(with_list(state(), listed(("en", "ja")))) == "australia"
+
+
 def test_an_old_or_another_product_s_taiwan_list_is_not_shown():
     assert support(with_list(state(), listed()), checked="2026-12-26T00:30:01Z")["status"] == "unknown"
     assert support(with_list(state(), listed()), checked="2026-12-26T00:30:00Z")["region"] == "taiwan"
