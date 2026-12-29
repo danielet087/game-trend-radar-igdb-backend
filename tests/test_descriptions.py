@@ -39,7 +39,7 @@ def test_missing_official_chinese_displays_current_english_without_translation_s
     row = public["games"][0]
     assert row["short_description"] == row["short_description_en"] == game()["summary"]
     assert (row["short_description_language"], row["short_description_source"]) == ("en", "igdb_original")
-    assert report["english_fallback_count"] == 1 and report["matched_page_count"] == 0
+    assert report["english_fallback_count"] == 1 and report["official_chinese_count"] == 0
     changed = game(summary="Discover a new island and recruit heroes.")
     resumed, new_public, _ = documents(changed, previous=master)
     enrich_documents(resumed, new_public)
@@ -84,7 +84,7 @@ def test_text_is_sanitized_and_empty_or_non_game_source_urls_are_not_invented():
     assert describe(game(url="https://www.igdb.com.evil.example/games/test"))["description_source_url"] is None
 
 
-def test_a_matched_page_never_replaces_igdb_text_and_a_failed_refresh_keeps_the_match(monkeypatch):
+def test_future_official_chinese_upgrades_unchanged_english_and_failed_refresh_keeps_it(monkeypatch):
     source = {"url": "https://ec.nintendo.com/HK/zh/titles/70010000000001", "platform": "NS", "titles": ["A family adventure"]}
     monkeypatch.setattr("nintendo_backend.descriptions.candidates", lambda *_args, **_kwargs: [source])
     monkeypatch.setattr("nintendo_backend.catalog.description_candidates", lambda *_args, **_kwargs: [source])
@@ -105,7 +105,8 @@ def test_a_matched_page_never_replaces_igdb_text_and_a_failed_refresh_keeps_the_
     master, public, _ = documents()
     enrich_documents(master, public, official_client=client)
     assert public["games"][0]["short_description_source"] == "igdb_original"
-    # An unreleased game's pages are looked at again every three days.
+    # Same English, a later official-page update must still be fetched; an
+    # unreleased game is looked at again every three days.
     client.found = True
     resumed, new_public, _ = documents(previous=master, checked_at="2026-10-05T16:05:00Z")
     enrich_documents(resumed, new_public, official_client=client)
@@ -113,21 +114,20 @@ def test_a_matched_page_never_replaces_igdb_text_and_a_failed_refresh_keeps_the_
     resumed, new_public, _ = documents(previous=master, checked_at="2026-10-06T16:05:00Z")
     enrich_documents(resumed, new_public, official_client=client)
     assert client.request_count == 2
-    matched = {"igdb_id": 12345, "name_en": game()["name"], "source_url": source["url"], "provider": "Nintendo",
-               "official_title": "A family adventure", "checked_at": "2026-10-06T16:05:00Z"}
-    assert resumed["games"]["igdb:12345"]["description_official"] == matched
-    assert new_public["games"][0]["short_description"] == game()["summary"]
-    assert new_public["games"][0]["short_description_source"] == "igdb_original"
+    assert new_public["games"][0]["short_description_source"] == "official_zh_tw"
+    assert new_public["games"][0]["short_description_en"] == game()["summary"]
+    assert new_public["games"][0]["description_source_url"] == source["url"]
     later, later_public, _ = documents(previous=resumed, checked_at="2026-10-08T16:05:00Z")
     enrich_documents(later, later_public, official_client=client)
-    assert client.request_count == 2  # An existing match is checked weekly.
+    assert client.request_count == 2  # Existing official text refreshes weekly.
     client.fail = True
     later, later_public, _ = documents(previous=later, checked_at="2026-10-13T16:05:00Z")
     report = enrich_documents(later, later_public, official_client=client)
-    assert client.request_count == 3 and later["games"]["igdb:12345"]["description_official"] == matched
+    assert client.request_count == 3 and later_public["games"][0]["short_description_source"] == "official_zh_tw"
     assert report["official_failure_count"] == 1
-    # Revoked product mappings must not continue authorizing a match.
-    assert "description_official" not in describe(game(), previous=later["games"]["igdb:12345"], official_candidates=[])
+    # Revoked product mappings must not continue authorizing an official claim.
+    row = describe(game(), previous=later["games"]["igdb:12345"], official_candidates=[])
+    assert row["short_description"] == game()["summary"] and row["short_description_source"] == "igdb_original"
 
 
 def test_english_roundtrip_passes_publisher_gate_and_unauthorized_public_chinese_is_rejected():
@@ -176,8 +176,8 @@ def test_reviewed_official_product_roundtrip_passes_gate_and_title_tampering_fai
     bundle = dict(zip(FILES, (master, public, status)))
     now = datetime(2026, 10, 3, 16, 15, tzinfo=timezone.utc)
     validate_bundle(bundle, now=now)
-    assert public["games"][0]["short_description_source"] == "igdb_original"
-    assert master["games"]["igdb:12345"]["description_official"]["source_url"] == url
+    assert public["games"][0]["short_description_source"] == "official_zh_tw"
+    assert master["games"]["igdb:12345"]["description_official"]["source_language"] == "zh-Hant"
     assert public["games"][0]["platform_language_support"]["NS"]["languages"]["tchinese"] is False
     master["games"]["igdb:12345"]["description_official"]["official_title"] = "Other game Deluxe Edition"
     with pytest.raises(PublishError):
@@ -217,17 +217,59 @@ def test_independent_official_refresh_keeps_collection_time_and_uses_actual_chec
     assert master["generated_at"] == public["generated_at"] == CHECKED
     assert row["description_official"]["checked_at"] == checked
     assert row["description_lookup"]["checked_at"] == checked
+    assert public["games"][0]["short_description_source"] == "official_zh_tw"
 
 
-@pytest.mark.parametrize("still_matched", [True, False])
-def test_store_text_saved_before_is_dropped_even_when_the_page_cannot_be_read(monkeypatch, still_matched):
+def test_verified_traditional_official_copy_preserves_proper_names(monkeypatch):
     url = "https://ec.nintendo.com/HK/zh/titles/70010000000001"
-    source = {"url": url, "platform": "NS", "titles": ["A family adventure" if still_matched else "Another game"]}
-    text = "居住在科奇里森林的少年林克。"
-    state = {"igdb_id": 12345, "name_en": game()["name"], "text": text, "original_text": text, "source_url": url,
-             "provider": "Nintendo", "official_title": game()["name"], "source_language": "zh-Hant", "checked_at": CHECKED}
-    saved = {"short_description": text, "short_description_language": "zh-TW",
-             "short_description_source": "official_zh_tw", "description_source_url": url, "description_official": state}
+    source = {"url": url, "platform": "NS", "titles": ["A family adventure"]}
+    monkeypatch.setattr("nintendo_backend.descriptions.candidates", lambda *_args, **_kwargs: [source])
+    text = "居住在科奇里森林的少年林克，踏上全新的冒險。"
+
+    class Official:
+        request_count = 0
+
+        def lookup(self, raw, sources):
+            self.request_count += 1
+            return {"text": text, "source_url": url, "provider": "Nintendo", "official_title": raw["name"]}
+
+    master, public, _ = documents()
+    enrich_documents(master, public, official_client=Official())
+    assert public["games"][0]["short_description"] == text
+    assert public["games"][0]["short_description_source"] == "official_zh_tw"
+    assert master["games"]["igdb:12345"]["description_official"]["text"] == text
+    assert "科奇裡" not in public["games"][0]["short_description"]
+
+
+@pytest.mark.parametrize(("language", "original", "saved", "expected", "source"), [
+    ("zh-Hant", "居住在科奇里森林的少年林克。", "居住在科奇裡森林的少年林克。", "居住在科奇里森林的少年林克。", "official_zh_tw"),
+    ("zh-Hant", "居住在科奇里森林的少年林克。", "居住在科奇里森林的少年林克。", "居住在科奇里森林的少年林克。", "official_zh_tw"),
+    ("zh-Hans", "与朋友一起探索这个岛屿。", "與朋友一起探索這個島嶼。", "與朋友一起探索這個島嶼。", "official_schinese_converted"),
+])
+def test_cached_official_script_handling_repairs_legacy_hant_and_keeps_hans_conversion(language, original, saved, expected, source):
+    url = "https://ec.nintendo.com/HK/zh/titles/70010000000001"
+    candidate = {"url": url, "platform": "NS", "titles": ["A family adventure"]}
+    state = {"igdb_id": 12345, "name_en": game()["name"], "text": saved, "original_text": original,
+             "source_url": url, "provider": "Nintendo", "official_title": game()["name"],
+             "source_language": language, "checked_at": CHECKED}
+    row = describe(game(), previous={"description_official": state}, official_candidates=[candidate])
+    assert row["short_description"] == row["description_official"]["text"] == expected
+    assert row["short_description_source"] == source
+    invalid = deepcopy(state)
+    invalid["text"] = "任意變更的其他介紹。"
+    assert "description_official" not in describe(game(), previous={"description_official": invalid}, official_candidates=[candidate])
+
+
+def test_failed_official_refresh_keeps_and_repairs_legacy_traditional_cache(monkeypatch):
+    url = "https://ec.nintendo.com/HK/zh/titles/70010000000001"
+    candidate = {"url": url, "platform": "NS", "titles": ["A family adventure"]}
+    monkeypatch.setattr("nintendo_backend.descriptions.candidates", lambda *_args, **_kwargs: [candidate])
+    monkeypatch.setattr("nintendo_backend.catalog.description_candidates", lambda *_args, **_kwargs: [candidate])
+    master, public, _ = documents()
+    state = {"igdb_id": 12345, "name_en": game()["name"], "text": "居住在科奇裡森林的少年林克。",
+             "original_text": "居住在科奇里森林的少年林克。", "source_url": url, "provider": "Nintendo",
+             "official_title": game()["name"], "source_language": "zh-Hant", "checked_at": CHECKED}
+    master["games"]["igdb:12345"]["description_official"] = state
 
     class Unavailable:
         request_count = 0
@@ -236,18 +278,10 @@ def test_store_text_saved_before_is_dropped_even_when_the_page_cannot_be_read(mo
             self.request_count += 1
             raise RuntimeError("temporary optional-stage failure")
 
-    monkeypatch.setattr("nintendo_backend.descriptions.candidates", lambda *_args, **_kwargs: [source])
-    monkeypatch.setattr("nintendo_backend.catalog.description_candidates", lambda *_args, **_kwargs: [source])
-    master, public, _ = documents()
-    # Both ways in: yesterday's saved row, and a row of this run.
-    rebuilt, rebuilt_public, _ = documents(previous={**master, "games": {"igdb:12345": {**master["games"]["igdb:12345"], **deepcopy(saved)}}})
-    master["games"]["igdb:12345"].update(deepcopy(saved))
-    public["games"][0].update({key: saved[key] for key in saved if key in PUBLIC_FIELDS})
     enrich_documents(master, public, official_client=Unavailable(), checked_at="2026-10-11T16:05:00Z")
-    for documents_pair in ((master, public), (rebuilt, rebuilt_public)):
-        assert "科奇里" not in str(documents_pair)
-        assert documents_pair[1]["games"][0]["short_description"] == game()["summary"]
-        assert ("description_official" in documents_pair[0]["games"]["igdb:12345"]) is still_matched
+    assert public["games"][0]["short_description"] == state["original_text"]
+    assert public["games"][0]["short_description_source"] == "official_zh_tw"
+    assert master["games"]["igdb:12345"]["description_official"]["text"] == state["original_text"]
 
 
 # A PS5 game whose IGDB-linked Taiwan PlayStation Store item has Chinese copy.
@@ -276,15 +310,16 @@ class StoreClient:
         return result
 
 
-def test_a_linked_store_item_gives_a_ps5_game_its_title_and_link_but_no_text():
+def test_linked_store_copy_and_chinese_title_fill_a_ps5_game():
     master, public, _ = documents(ps5_game())
     client = StoreClient()
     report = enrich_documents(master, public, official_client=client)
     row = public["games"][0]
     assert client.urls == [[STORE_URL]]
-    assert row["short_description"] == row["short_description_en"] == game()["summary"]
-    assert (row["short_description_source"], row["description_source_url"]) == ("igdb_original", game()["url"])
-    assert STORE_TEXT not in str((master, public))
+    assert row["short_description"] == STORE_TEXT
+    assert row["short_description_source"] == "official_zh_tw"
+    assert row["description_source_url"] == STORE_URL
+    assert row["short_description_en"] == game()["summary"]
     assert (row["display_name"], row["name_zh_tw"], row["name_source"], row["name_url"]) == (
         "龍之家族冒險", "龍之家族冒險", "PlayStation Store 台灣", STORE_URL)
     assert row["name_evidence"]["provider"] == "playstation_store"
@@ -360,7 +395,7 @@ def test_a_ps5_link_from_the_description_follows_a_change_of_description(tmp_pat
     assert (row["playstation_url"], row["platform_urls"]) == (STORE_URL, {"PS5": STORE_URL})
     assert "playstation_url_from_description" not in row
     second, row = collect("2026-10-11T16:05:00Z", first, "Nintendo")
-    assert second["games"]["igdb:12345"]["description_official"]["source_url"] == eshop
+    assert row["description_source_url"] == eshop
     # The US store item IGDB links is the shop again: the Taiwan store was never checked
     # (the owner, 2026-12-08: 「PlayStation 商店（美國）」).
     assert (row["playstation_url"], row["platform_urls"]) == (
@@ -376,13 +411,16 @@ def test_a_game_with_its_own_chinese_name_keeps_it():
     master, public, _ = documents(raw)
     enrich_documents(master, public, official_client=StoreClient())
     assert public["games"][0]["name_zh_tw"] == "家族冒險"
+    assert public["games"][0]["short_description"] == STORE_TEXT
 
 
-def test_a_store_page_without_chinese_copy_is_no_match():
+def test_simplified_store_copy_is_converted_and_labelled():
     master, public, _ = documents(ps5_game())
-    report = enrich_documents(master, public, official_client=StoreClient(text="A young knight sets out."))
-    assert report["matched_page_count"] == 0 and public["games"][0]["playstation_url"] is None
-    assert "description_official" not in master["games"]["igdb:12345"]
+    enrich_documents(master, public, official_client=StoreClient(text="提前规划以智取敌人，并在充满黑暗生物的世界中前行。", name=None))
+    row = public["games"][0]
+    assert row["short_description"] == "提前規劃以智取敵人，並在充滿黑暗生物的世界中前行。"
+    assert row["short_description_source"] == "official_schinese_converted"
+    assert row["name_zh_tw"] is None
 
 
 def test_unreleased_games_are_looked_at_every_three_days_and_released_ones_once():
@@ -430,3 +468,29 @@ def test_pages_read_under_older_text_rules_are_read_once_more():
         master, public, _ = documents(ps5_game(day=(2026, 10, 10)), previous=master, checked_at=checked_at)
         enrich_documents(master, public, official_client=client)
     assert client.request_count == 2
+
+
+def test_a_match_saved_without_its_text_keeps_the_shop_and_is_read_again_first():
+    steam = {"uid": "77001", "external_game_source": {"name": "Steam"}}
+    raws = [ps5_game(id=1, external_games=[steam]), ps5_game(id=2), ps5_game(id=3)]
+    build = lambda previous, at: build_documents(deepcopy(raws), start=date(2026, 10, 4), checked_at=at, previous=previous)
+    master, public, _ = build(None, CHECKED)
+    enrich_documents(master, public, official_client=StoreClient())
+    # As the collection of 2026-12-29 left them: the match without the store's text. Game 3 has its text.
+    for key in ("igdb:1", "igdb:2"):
+        for field in ("text", "original_text", "source_language"):
+            del master["games"][key]["description_official"][field]
+
+    class Order(StoreClient):
+        ids = []
+
+        def lookup(self, raw, sources):
+            self.ids.append(raw["id"])
+            return super().lookup(raw, sources) if raw["id"] == 2 else None
+
+    master, public, _ = build(master, "2026-10-04T16:05:00Z")
+    enrich_documents(master, public, official_client=Order())
+    rows = {row["id"]: row for row in public["games"]}
+    assert Order.ids == [2, 1]  # Without a Steam page first; game 3 is not due.
+    assert [rows[f"igdb:{n}"]["short_description_source"] for n in (1, 2, 3)] == ["igdb_original", "official_zh_tw", "official_zh_tw"]
+    assert all(row["playstation_url"] == STORE_URL for row in rows.values())

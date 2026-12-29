@@ -229,13 +229,13 @@ def test_collect_reads_the_schedules_and_prices_once_and_the_gate_rebuilds_every
     assert meta["releases"][0]["date"] == "2026-11-12" and meta["releases"][0]["official_source_url"] == TW_URL
     assert meta["platform_urls"] == {"NS2": METAPHOR_URL} and meta["platform_prices"]["NS2"]["final_cents"] == 18700
     assert meta["display_name"] == "暗喻幻想：ReFantazio"
-    # The Hong Kong eShop page is matched to Zelda, but its text is not kept; Zelda's own Chinese name stays.
-    assert master["games"][zelda["id"]]["description_official"]["source_url"] == OCARINA_URL
-    assert zelda["short_description_source"] != "official_zh_tw" and "科奇里" not in str((master, public))
+    # The Hong Kong eShop page gives Zelda's Chinese description; its own Chinese name stays.
+    assert zelda["short_description_source"] == "official_zh_tw" and zelda["description_source_url"] == OCARINA_URL
+    assert zelda["short_description"].startswith("居住在科奇里森林的少年林克")
     assert zelda["display_name"] == "薩爾達傳說 時之笛" and zelda["name_source"] == "IGDB game_localizations"
     assert zelda["platform_prices"]["NS2"]["final_cents"] == 44900 and "original_cents" not in zelda["platform_prices"]["NS2"]
     assert prices.calls == [sorted([METAPHOR, OCARINA])]
-    # Zelda's eShop page, read once for its languages and its match: its JSON-LD's two "zh"
+    # Zelda's eShop page, read once for its languages and its description: its JSON-LD's two "zh"
     # prove both scripts, in a partial list.
     assert pages.calls.count(OCARINA_URL) == 1 and pages.calls.count(METAPHOR_URL) == 1
     languages = zelda["platform_language_support"]["NS2"]
@@ -514,12 +514,12 @@ def test_the_site_search_gives_a_download_only_game_its_taiwan_day_languages_and
         "confirmed", "taiwan", "任天堂台灣官網", PIXEL_PAGE)
     assert languages["languages"] == {"tchinese": True, "schinese": True, "english": True, "chinese": True}
     # The schedules' games keep the schedule's day; Taiwan's full lists come before the eShop pages,
-    # which are then not read for languages (Zelda's still is, once, for its match).
+    # which are then not read for languages (Zelda's still is, once, for its description).
     meta, zelda = rows[1001], rows[1002]
     assert meta["releases"][0]["official_source_url"] == TW_URL
     assert meta["platform_language_support"]["NS2"]["region"] == "taiwan"
     assert zelda["platform_language_support"]["NS2"]["complete"] is True
-    assert zelda["short_description_source"] == "igdb_original" and pages.calls.count(OCARINA_URL) == 1
+    assert zelda["short_description_source"] == "official_zh_tw" and pages.calls.count(OCARINA_URL) == 1
     summary = status["nintendo_official"]
     assert summary["languages"]["due_count"] == 0
     assert summary["pages"][Q.SEARCH_URL] == {"status": "ok", "entry_count": 7}
