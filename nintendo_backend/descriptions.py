@@ -1,7 +1,10 @@
-"""Official Chinese descriptions with original IGDB text as the fallback.
+"""IGDB's own text as every console game's description.
 
-Only verified native product pages may replace an IGDB original. Failed
-refreshes retain usable official Chinese, independently of English updates.
+PlayStation's and Nintendo's store copy is neither published nor stored (the
+owner, 2026-12-29); the site shows the Chinese text of the game's Steam version
+where there is one.
+A verified product page still proves which store item is the game's, for its
+PS5 shop link and its Chinese title: what is kept of it is that match.
 """
 from __future__ import annotations
 
@@ -20,9 +23,11 @@ from .official_descriptions import candidates, japanese, title_matches
 
 PUBLIC_FIELDS = ("short_description", "short_description_en", "short_description_language",
                  "short_description_source", "description_source_url")
-# Set on a master row whose PS5 shop link came from its description's store
-# item, so the link can follow a later change of description.
+# Set on a master row whose PS5 shop link came from its matched store item,
+# so the link can follow a later change of match.
 LINK_FROM_DESCRIPTION = "playstation_url_from_description"
+# What is kept of a matched product page (description_official): no text.
+MATCH_FIELDS = ("igdb_id", "name_en", "source_url", "provider", "official_title", "checked_at")
 PRIVATE_FIELDS = ("description_official", "description_lookup", LINK_FROM_DESCRIPTION)
 # Raise when the text rules change: pages read under older rules that gave no
 # usable Chinese description are read once more (2: a few kana, quoted Japanese
@@ -116,28 +121,18 @@ def _stamp(value):
         return None
 
 
-def _cached_official(game, previous, sources):
+def _cached_match(game, previous, sources):
     state = (previous or {}).get("description_official")
     if not _identity(state, game):
         return None
-    source, text = clean_text(state.get("original_text")), clean_text(state.get("text"))
     bound = next((row for row in sources if row.get("url") == state.get("source_url")), None)
-    language = state.get("source_language", "zh-Hant")
-    converted = _S2TW.convert(source)
-    valid_texts = {source, converted} if language == "zh-Hant" else {converted}
-    if (not _chinese(source) or not _chinese(text) or source != state.get("original_text")
-            or text != state.get("text") or text not in valid_texts
-            or not bound or not _stamp(state.get("checked_at"))
-            or state.get("source_language", "zh-Hant") not in {"zh-Hant", "zh-Hans", "zh"}
+    if (not bound or not _stamp(state.get("checked_at"))
             or state.get("provider") != ("PlayStation" if bound["platform"] == "PS5" else "Nintendo")
             or not title_matches(state.get("official_title"), bound.get("titles", []))
             or not isinstance(state.get("official_title"), str) or not state["official_title"].strip()):
         return None
-    result = deepcopy(state)
-    # Earlier collectors converted already-Traditional copy. Accept only that
-    # known conversion or the exact original, then repair it to preserve names.
-    result["text"] = source if language == "zh-Hant" else converted
-    return result
+    # Rows saved before 2026-12-29 also hold the page's text: it is dropped here.
+    return {field: state[field] for field in MATCH_FIELDS}
 
 
 def describe(game, *, previous=None, official_candidates=None):
@@ -146,16 +141,8 @@ def describe(game, *, previous=None, official_candidates=None):
               "short_description_en": text if language == "en" else "",
               "short_description_language": language, "short_description_source": "igdb_original" if text else None,
               "description_source_url": _source_url(game) if text else None}
-    official = _cached_official(game, previous, official_candidates or [])
-    if official:
-        result["description_official"] = official
-        result.update(short_description=official["text"], short_description_en=text if language == "en" else "",
-                      short_description_language="zh-TW",
-                      # Regional Nintendo TW/HK and Sony zh-hant locales prove
-                      # Traditional Chinese. OpenCC normalizing a HK glyph is
-                      # not evidence that the original was Simplified Chinese.
-                      short_description_source="official_schinese_converted" if official.get("source_language") == "zh-Hans" else "official_zh_tw",
-                      description_source_url=official["source_url"])
+    if match := _cached_match(game, previous, official_candidates or []):
+        result["description_official"] = match
     lookup = (previous or {}).get("description_lookup")
     if (_identity(lookup, game) and _stamp(lookup.get("checked_at")) and isinstance(lookup.get("urls"), list)
             and all(isinstance(url, str) for url in lookup["urls"])
@@ -214,9 +201,8 @@ def _apply_store_name(row, public, game, found):
 
 
 def store_link(row):
-    """The Taiwan PlayStation Store item a PS5 game's Chinese description came
-    from: it was matched to this same game, so with no other PS5 shop it is
-    the shop link too. None otherwise."""
+    """The Taiwan PlayStation Store item matched to a PS5 game: with no other
+    PS5 shop it is the shop link too. None otherwise."""
     from .playstation import official_url as playstation_url
     official = row.get("description_official")
     if (row.get("playstation_url") or not isinstance(official, dict) or official.get("provider") != "PlayStation"
@@ -227,7 +213,7 @@ def store_link(row):
 
 def apply_store_link(*rows):
     """Give each row the PS5 shop link of the first row's matched store item,
-    and mark the first (master) row as holding a link from its description."""
+    and mark the first (master) row as holding a link from that match."""
     link = store_link(rows[0])
     if not link:
         return False
@@ -239,8 +225,8 @@ def apply_store_link(*rows):
 
 
 def follow_store_link(row, public):
-    """A link taken from the description goes when a refreshed description
-    no longer leads to it; the new description may give its own. The
+    """A link taken from the matched store item goes when a refreshed match
+    is another one; the new match may give its own. The
     publisher's rebuild from the refreshed row then finds the same link."""
     if row.get(LINK_FROM_DESCRIPTION) and store_link({**row, "playstation_url": None}) != row.get("playstation_url"):
         # Without it, the shop is the US store item IGDB links, if any (official_store.us_store_link).
@@ -266,7 +252,7 @@ def enrich_documents(master, catalog, *, official_client=None,
     # Store/product refreshes can happen independently of the last IGDB run.
     # Keep their actual check time without rewriting the collection timestamp.
     checked_at = checked_at or master["generated_at"]
-    stats = {"official_chinese_count": 0, "official_failure_count": 0, "store_name_count": 0, "store_link_count": 0}
+    stats = {"matched_page_count": 0, "official_failure_count": 0, "store_name_count": 0, "store_link_count": 0}
     # Oldest official attempts go first so a bounded optional client rotates fairly.
     pending = sorted(catalog["games"], key=lambda row: (
         (master["games"][row["id"]].get("description_lookup") or {}).get("checked_at", ""), row["id"]))
@@ -282,25 +268,17 @@ def enrich_documents(master, catalog, *, official_client=None,
             try:
                 found = official_client.lookup(game, sources) if sources else None
             except Exception:
-                # This stage is optional; preserve existing verified text on errors.
+                # This stage is optional; preserve an existing match on errors.
                 found = None
                 stats["official_failure_count"] += 1
             after = getattr(official_client, "request_count", before)
             valid_official = False
             if isinstance(found, dict):
-                source_text = clean_text(found.get("text"))
-                # These verified TW/HK/zh-hant storefronts normally provide
-                # Traditional Chinese. Preserve proper names such as 科奇里
-                # rather than converting 里 into 裡; only copy a publisher
-                # entered in Simplified script is converted.
-                language = "zh-Hans" if simplified(source_text) else "zh-Hant"
+                # Chinese copy on the page proves it is the game's Taiwan or Hong Kong item; it is not kept.
                 official = {"igdb_id": game["id"], "name_en": game["name"].strip(),
-                    "text": _S2TW.convert(source_text) if language == "zh-Hans" else source_text,
-                    "original_text": source_text,
                     "source_url": found.get("source_url"), "provider": found.get("provider"),
-                    "official_title": found.get("official_title"), "source_language": language,
-                    "checked_at": checked_at}
-                if _cached_official(game, {"description_official": official}, sources):
+                    "official_title": found.get("official_title"), "checked_at": checked_at}
+                if _chinese(clean_text(found.get("text"))) and _cached_match(game, {"description_official": official}, sources):
                     row["description_official"] = official
                     valid_official = True
                     if _apply_store_name(row, public, game, found):
@@ -312,10 +290,12 @@ def enrich_documents(master, catalog, *, official_client=None,
                 row["description_lookup"] = {"igdb_id": game["id"], "name_en": game["name"].strip(),
                     "checked_at": checked_at, "urls": urls, "rules": LOOKUP_RULES,
                     "status": "confirmed" if valid_official else "unavailable" if sources else "no_verified_official_url"}
-        # Re-evaluate official sources independently of IGDB English changes.
-        row.update(describe(game, previous=row, official_candidates=sources))
+        # Re-evaluate the match independently of IGDB text changes; one that no longer holds goes.
+        previous = dict(row)
+        row.pop("description_official", None)
+        row.update(describe(game, previous=previous, official_candidates=sources))
         if row.get("description_official"):
-            stats["official_chinese_count"] += 1
+            stats["matched_page_count"] += 1
         if follow_store_link(row, public):
             stats["store_link_count"] += 1
         _copy_to_public(row, public)
