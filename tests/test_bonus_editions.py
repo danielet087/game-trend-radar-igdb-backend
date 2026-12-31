@@ -44,3 +44,8 @@ def test_the_reviewed_edition_joins_whatever_its_day_and_the_game_keeps_its_own(
     row, = catalog["games"]
     assert row["igdb_id"] == 405156 and [item["date"] for item in row["releases"]] == ["2026-12-24"]
     assert row["bonus_editions"][0]["igdb_id"] == 428721
+
+
+def test_an_edition_taken_off_stays_off():
+    rows = [game(id=1, name=NAME), game(id=427207, name="1000xResist: Deluxe Edition")]
+    assert public(*rows) == {1: None}
