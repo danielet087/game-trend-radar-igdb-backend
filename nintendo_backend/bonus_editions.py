@@ -15,6 +15,9 @@ import re
 # Remastered - Digital Deluxe Edition, the same game with an art diary, the
 # soundtrack and a novel preview (Epic Games Store, 2026-12-31).
 REVIEWED = {428721: 405156}
+# A boxed edition of an older game that is not on the list, so no page to join.
+# 427207 is 1000xResist: Deluxe Edition; the owner had it taken off, 2026-12-31.
+NOT_LISTED = {427207}
 _BOXED = re.compile(r"(?:special|collector'?s|limited|day one|launch|steelbook) edition", re.I)
 
 

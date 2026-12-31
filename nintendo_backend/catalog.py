@@ -857,6 +857,8 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
     master = {"schema_version": 1, "generated_at": checked_at, "window": window, "source": provenance, "games": games}
     public, undated_public = [], []
     for row in games.values():
+        if row["igdb_id"] in bonus_editions.NOT_LISTED:
+            continue
         if row["calendar_eligible"] or undated_with_steam(row):
             (public if row["calendar_eligible"] else undated_public).append(
                 {key: deepcopy(value) for key, value in row.items()
