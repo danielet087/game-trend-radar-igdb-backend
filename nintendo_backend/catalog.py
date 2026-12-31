@@ -18,7 +18,7 @@ from . import popularity
 from .popularity import REQUESTED_GAMES, listed_on_request
 from .languages import platform_editions, platform_language_support
 from .taiwan_releases import official_releases
-from . import nintendo_apps, nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_launch, nintendo_official, nintendo_taiwan_search, official_store
+from . import bonus_editions, nintendo_apps, nintendo_codes, nintendo_eshop, nintendo_japan, nintendo_launch, nintendo_official, nintendo_taiwan_search, official_store
 
 PLATFORMS = {130: {"id": 130, "name": "Nintendo Switch", "code": "NS"},
              167: {"id": 167, "name": "PlayStation 5", "code": "PS5"},
@@ -861,6 +861,7 @@ def build_documents(raw_games, *, start: date, checked_at: str, previous=None, s
             (public if row["calendar_eligible"] else undated_public).append(
                 {key: deepcopy(value) for key, value in row.items()
                  if key not in {"raw", "content_screening", "eligibility_reasons", "release_records", "possible_in_window", "platform_history", "steam_name_lookup", "popscore_admitted_at", official_store.FIELD, nintendo_japan.FIELD, nintendo_codes.FIELD, nintendo_apps.FIELD, nintendo_launch.FIELD, *DESCRIPTION_PRIVATE_FIELDS}})
+    public = bonus_editions.merge(public)
     # A requested game may have only a day from before the calendar (REQUESTED_GAMES).
     public.sort(key=lambda row: (min(r["date"] for r in row["releases"] or row["earlier_releases"]), row["id"]))
     undated_public.sort(key=lambda row: row["id"])
